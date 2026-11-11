@@ -44,12 +44,37 @@
  *     from the zone with the frame's light); with a "native" mode they light themselves from World FX's block and write
  *     the light split's words (sun_shadows.hpp "The grass"). ZONE_VIEW_GRASS_AFTER=1: the blades after the shading pass
  *     in one draw; ZONE_VIEW_GRASS_DISTANCE=<yalms>. The blades' GPU time is printed with the passes'.
+ *
+ * Characters standing in the zone (for judging their light without logging in):
+ *   ZONE_VIEW_CHAR=<spec>[|<spec>[|<spec>]]: up to three characters drawn by the plugin's own character pass
+ *     (src/chars/charinject on_chars_end, as tests/charinject_test.cpp drives it: chardraw's opaque pass with the light
+ *     split) each frame after the zone pass and before the blades and World FX; with ZONE_VIEW_FX their meshes go into
+ *     World FX's casters' map (their sun shadows on the ground and on each other), they read World FX's block as the
+ *     zone does (the sun's shadows, the lamps' glow and cubes) and their capsules are handed to World FX (the lamps'
+ *     shadows, the grass pushed aside). A spec is what tests\char_spec.py takes (python with numpy, run by this
+ *     program): a DAT with a whole model ("ROM2\0\52.DAT": the Mithra NPC), a race's base file then its gear with ';'
+ *     between, or a player "race:face:head:body:hands:legs:feet[:main[:sub]]" (e.g. mithra:1:181:133:15:15:133;
+ *     elvaan-m:3:0:8:8:8:8), standing in the race's idle. Game data from C:\Games\PhoenixXI only.
+ *   ZONE_VIEW_CHAR_AT="x,y,z[|...]": each one's feet (the game's coordinates, y down); "x,z": on the ground under
+ *     there (the zone's own triangles, the highest at or below the camera's height); none: 4 yalms in front of the
+ *     camera on the ground, the second and third 1.3 yalms to its right and left
+ *   ZONE_VIEW_CHAR_YAW="deg[|...]": the way each faces (as the view's yaw); none: the camera
+ *   ZONE_VIEW_CHAR_HIDE=1: placed and measured but not drawn (no shadow, no capsule): the same picture without them
+ *     It prints each one's pixels' mean brightness in the picture and the ground's round its feet.
+ *   Their light is the frame's made-up sun and ambient as the game would set an actor's (light slot 0 and AMBIENT), and
+ *   the game's own lamp slot (the zone's strongest lamp at the root, directional) with ZONE_VIEW_LAMPS; per pixel (the
+ *   plugin's default), no detail maps, the game's own textures (not ZONE_VIEW_PACK's), no weapons' effects, no motion.
  */
 
 #include <d3d12.h>
 #include <dxgi1_4.h>
 #include <psapi.h>
 #include "../src/bake/zonemesh.hpp"
+#include "../src/chars/cache.hpp"
+#include "../src/chars/charframe.hpp"
+#include "../src/chars/charinject.hpp"
+#include "../src/chars/charoptions.hpp"
+#include "../src/chars/os2.hpp"
 #include "../src/host/retire.hpp"
 #include "../src/pack/memwatch.hpp"
 #include "../src/pack/stream.hpp"
@@ -68,12 +93,15 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
+#include <map>
 #include <string>
 #include <vector>
 
 namespace
 {
 	namespace zm = hifi::bake::zonemesh;
+	namespace ch = hifi::chars;
 
 	UINT W = 1600, H = 900; // (ZONE_VIEW_SIZE=WxH: another size, e.g. a player's 2560x1440)
 
@@ -343,6 +371,299 @@ namespace
 	}
 }
 
+// ------------------------------------------------------------------------------------- ZONE_VIEW_CHAR: characters
+namespace
+{
+	const char *const kGameFolder = "C:\\Games\\PhoenixXI\\SquareEnix\\FINAL FANTASY XI\\";
+
+	// A DAT's chunks, and several DATs read as one (tests/charinject_test.cpp's read_dats: a race's base file for its
+	// skeleton, then its gear, each one's folders shifted by where it starts)
+	struct dat_chunk
+	{
+		uint32_t kind;
+		size_t folder; // (the index of the folder chunk it's in)
+		std::vector<uint8_t> data;
+	};
+	std::vector<dat_chunk> read_dats(const std::string &list)
+	{
+		std::vector<dat_chunk> out;
+		size_t at = 0;
+		while (at < list.size())
+		{
+			const size_t end = std::min(list.find(';', at), list.size());
+			const std::string rel = list.substr(at, end - at);
+			at = end + 1;
+			if (rel.empty())
+				continue;
+			std::ifstream f(kGameFolder + rel, std::ios::binary);
+			const std::vector<uint8_t> dat((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+			const size_t base = out.size();
+			std::vector<size_t> folders;
+			size_t off = 0;
+			while (off + 16 <= dat.size())
+			{
+				uint32_t w;
+				std::memcpy(&w, dat.data() + off + 4, 4);
+				const size_t size = size_t((w >> 7) & 0x7FFFF) * 16;
+				if (size < 16 || off + size > dat.size())
+					break;
+				dat_chunk c;
+				c.kind = w & 0x7F;
+				c.folder = folders.empty() ? base : folders.back();
+				c.data.assign(dat.begin() + off + 16, dat.begin() + off + size);
+				if (c.kind == 1)
+					folders.push_back(out.size());
+				else if (c.kind == 0 && !folders.empty())
+					folders.pop_back();
+				out.push_back(std::move(c));
+				off += size;
+			}
+		}
+		return out;
+	}
+
+	// One character of the picture: its meshes in the cache (each with the textures its commands name: the first of that
+	// name in its folder, as charinject_test's load_into_cache), its pose (char_spec.py's palette, the model's own space:
+	// y down, its feet at its box's greatest y), where it stands
+	struct view_char
+	{
+		std::string spec, dats;
+		std::vector<uint32_t> meshes;
+		std::vector<ch::os2::mesh> decoded;
+		uint32_t textures = 0;
+		std::vector<ch::bone> pose, placed; // (the model's own space; the world)
+		float feet[3] = {}, yaw = 0.0f;
+		float lo[3] = {}, hi[3] = {};       // (the placed, skinned vertices' box)
+	};
+	void load_into_cache(const std::vector<dat_chunk> &dat, uint32_t which, view_char &c)
+	{
+		std::map<size_t, uint32_t> texture_of_chunk;
+		for (size_t i = 0; i < dat.size(); ++i)
+		{
+			if (dat[i].kind != 0x2A)
+				continue;
+			ch::os2::sections s;
+			ch::os2::sections_of_chunk(dat[i].data.data(), dat[i].data.size(), s);
+			std::vector<ch::os2::texture_ref> refs;
+			ch::os2::texture_commands(dat[i].data.data(), dat[i].data.size(), s, refs);
+			std::vector<uint32_t> ids;
+			for (const auto &r : refs)
+			{
+				uint32_t id = ch::cache::kNone;
+				int depth = 0;
+				for (size_t j = dat[i].folder + 1; j < dat.size(); ++j)
+				{
+					if (dat[j].kind == 1)
+						depth++;
+					if (dat[j].kind == 0 && --depth < 0)
+						break;
+					if (dat[j].kind == 0x20 && dat[j].data.size() > 17 && std::memcmp(dat[j].data.data() + 1, r.name, 16) == 0)
+					{
+						auto known = texture_of_chunk.find(j);
+						if (known == texture_of_chunk.end())
+						{
+							ch::cache::key k;
+							k.resource = 0x70000000u + (which << 20) + uint32_t(j) * 16;
+							std::vector<uint8_t> bytes = dat[j].data;
+							known = texture_of_chunk.emplace(j, ch::cache::add_texture(k, std::move(bytes))).first;
+							c.textures++;
+						}
+						id = known->second;
+						break;
+					}
+				}
+				ids.push_back(id);
+			}
+			ch::cache::key k;
+			k.resource = 0x60000000u + (which << 20) + uint32_t(i) * 16;
+			std::vector<uint8_t> bytes = dat[i].data;
+			c.meshes.push_back(ch::cache::add_mesh(k, std::move(bytes), 0, std::move(ids)));
+			ch::os2::mesh m;
+			std::string why;
+			ch::os2::decode(dat[i].data.data(), dat[i].data.size(), s, m, why);
+			c.decoded.push_back(std::move(m));
+		}
+	}
+
+	// The skinned vertices' box under a palette (both halves of a mirrored mesh)
+	void box_of(const view_char &c, const std::vector<ch::bone> &pal, float lo[3], float hi[3])
+	{
+		for (int k = 0; k < 3; ++k)
+		{
+			lo[k] = 1e30f;
+			hi[k] = -1e30f;
+		}
+		if (pal.empty())
+			return;
+		auto apply = [&](uint32_t b, const float p[3], float w, float out[3]) {
+			const float *m = pal[std::min<size_t>(b, pal.size() - 1)].m;
+			for (int a = 0; a < 3; ++a)
+				out[a] += p[0] * m[a] + p[1] * m[3 + a] + p[2] * m[6 + a] + w * m[9 + a];
+		};
+		for (const auto &m : c.decoded)
+			for (int half = 0; half < (m.mirrored ? 2 : 1); ++half)
+				for (const auto &v : m.vertices)
+				{
+					float p[3] = { 0, 0, 0 };
+					float p0[3] = { v.p0[0], v.p0[1], v.p0[2] }, p1[3] = { v.p1[0], v.p1[1], v.p1[2] };
+					if (half == 1)
+					{
+						if (v.axis[0] != 0)
+							p0[v.axis[0] - 1] = -p0[v.axis[0] - 1];
+						if (v.axis[1] != 0)
+							p1[v.axis[1] - 1] = -p1[v.axis[1] - 1];
+					}
+					apply(half ? v.mirror_bone[0] : v.bone[0], p0, v.w0, p);
+					apply(half ? v.mirror_bone[1] : v.bone[1], p1, v.w1, p);
+					for (int k = 0; k < 3; ++k)
+					{
+						lo[k] = std::min(lo[k], p[k]);
+						hi[k] = std::max(hi[k], p[k]);
+					}
+				}
+	}
+
+	// The pose and the DATs of a spec, from tests\char_spec.py (run beside this program's folder, or from here)
+	bool spec_of(const std::string &spec, uint32_t which, view_char &c, std::string &why)
+	{
+		char exe[MAX_PATH] = "";
+		GetModuleFileNameA(nullptr, exe, MAX_PATH);
+		std::string folder = exe;
+		folder.erase(folder.find_last_of("\\/") + 1);
+		std::string script = folder + "..\\tests\\char_spec.py";
+		if (GetFileAttributesA(script.c_str()) == INVALID_FILE_ATTRIBUTES)
+			script = "tests\\char_spec.py";
+		const std::string pose_file = folder + "zone_view_char" + std::to_string(which) + ".bin";
+		const std::string command = "python \"" + script + "\" \"" + pose_file + "\" \"" + spec + "\"";
+		FILE *p = _popen(command.c_str(), "r");
+		if (p == nullptr)
+		{
+			why = "python couldn't be run";
+			return false;
+		}
+		char line[4096];
+		while (std::fgets(line, sizeof(line), p) != nullptr)
+			if (std::strncmp(line, "dats ", 5) == 0)
+			{
+				c.dats = line + 5;
+				while (!c.dats.empty() && (c.dats.back() == '\n' || c.dats.back() == '\r'))
+					c.dats.pop_back();
+			}
+		if (_pclose(p) != 0 || c.dats.empty())
+		{
+			why = "tests\\char_spec.py gave nothing for \"" + spec + "\"";
+			return false;
+		}
+		std::ifstream f(pose_file, std::ios::binary);
+		uint32_t n = 0;
+		f.read(reinterpret_cast<char *>(&n), 4);
+		for (uint32_t i = 0; i < n && f; ++i)
+		{
+			float m[16];
+			f.read(reinterpret_cast<char *>(m), 64);
+			ch::bone b;
+			for (int r = 0; r < 4; ++r)
+				for (int k = 0; k < 3; ++k)
+					b.m[r * 3 + k] = m[r * 4 + k];
+			c.pose.push_back(b);
+		}
+		if (c.pose.empty())
+		{
+			why = "no pose read from " + pose_file;
+			return false;
+		}
+		c.spec = spec;
+		return true;
+	}
+
+	// The ground under (x, z): the zone's own triangles (its vertices and indices copied before the upload lets them go;
+	// not the blended pieces, nor the alpha-tested objects: leaves) straight down, the highest of them at or below
+	// from_y (the world's y down: the least y not less than from_y). False when there's none.
+	bool ground_under(const zm::zone &d, const std::vector<zm::vertex> &vertices, const std::vector<uint32_t> &indices, float x, float z, float from_y, float &y)
+	{
+		bool found = false;
+		for (const zm::placement &p : d.placements)
+		{
+			if ((p.flags & zm::kAlphaTested) != 0 || p.model >= d.models.size())
+				continue;
+			const zm::model &mo = d.models[p.model];
+			auto world = [&](const float *q, float out[3]) {
+				for (int k = 0; k < 3; ++k)
+					out[k] = q[0] * p.m[0 * 3 + k] + q[1] * p.m[1 * 3 + k] + q[2] * p.m[2 * 3 + k] + p.t[k];
+			};
+			float blo[2] = { 1e30f, 1e30f }, bhi[2] = { -1e30f, -1e30f };
+			for (int corner = 0; corner < 8; ++corner)
+			{
+				const float q[3] = { corner & 1 ? mo.hi[0] : mo.lo[0], corner & 2 ? mo.hi[1] : mo.lo[1], corner & 4 ? mo.hi[2] : mo.lo[2] };
+				float w[3];
+				world(q, w);
+				blo[0] = std::min(blo[0], w[0]);
+				bhi[0] = std::max(bhi[0], w[0]);
+				blo[1] = std::min(blo[1], w[2]);
+				bhi[1] = std::max(bhi[1], w[2]);
+			}
+			if (x < blo[0] || x > bhi[0] || z < blo[1] || z > bhi[1])
+				continue;
+			for (uint32_t k = mo.first_piece; k < mo.first_piece + mo.pieces && k < d.pieces.size(); ++k)
+			{
+				const zm::piece &pc = d.pieces[k];
+				if ((pc.bits & zm::kBlended) != 0)
+					continue;
+				for (uint32_t t = 0; t < pc.triangles; ++t)
+				{
+					const size_t i0 = size_t(pc.first_index) + size_t(t) * 3;
+					if (i0 + 2 >= indices.size())
+						break;
+					float v[3][3];
+					bool ok = true;
+					for (int c = 0; c < 3 && ok; ++c)
+					{
+						const uint32_t vi = indices[i0 + c];
+						ok = vi < vertices.size();
+						if (ok)
+							world(vertices[vi].pos, v[c]);
+					}
+					if (!ok)
+						continue;
+					// (the point's weights in the triangle seen from above)
+					const float d00 = v[1][0] - v[0][0], d01 = v[1][2] - v[0][2], d10 = v[2][0] - v[0][0], d11 = v[2][2] - v[0][2];
+					const float det = d00 * d11 - d10 * d01;
+					if (std::fabs(det) < 1e-8f)
+						continue;
+					const float px = x - v[0][0], pz = z - v[0][2];
+					const float a = (px * d11 - d10 * pz) / det, b = (d00 * pz - px * d01) / det;
+					if (a < 0.0f || b < 0.0f || a + b > 1.0f)
+						continue;
+					const float hy = v[0][1] + a * (v[1][1] - v[0][1]) + b * (v[2][1] - v[0][1]);
+					if (hy >= from_y && (!found || hy < y))
+					{
+						y = hy;
+						found = true;
+					}
+				}
+			}
+		}
+		return found;
+	}
+
+	// The words of a list with '|' between
+	std::vector<std::string> split_bar(const char *s)
+	{
+		std::vector<std::string> out;
+		if (s == nullptr)
+			return out;
+		std::string all = s;
+		size_t at = 0;
+		while (at <= all.size())
+		{
+			const size_t end = std::min(all.find('|', at), all.size());
+			out.push_back(all.substr(at, end - at));
+			at = end + 1;
+		}
+		return out;
+	}
+}
+
 // (HiFi XI's options and World FX's settings: not looked at)
 extern "C" int __cdecl hifixi_option(const char *, const char *, char *, uint32_t) { return 0; }
 extern "C" void __cdecl hifixi_set_option(const char *, const char *, const char *) {}
@@ -447,6 +768,15 @@ int main(int argc, char **argv)
 	// The zone, as the game side will upload it; the renderer
 	hifi::zone::gpu_zone gz;
 	std::string why;
+	// (ZONE_VIEW_CHAR: the zone's triangles kept for the ground under the characters; the upload lets them go)
+	const std::vector<std::string> char_specs = split_bar(std::getenv("ZONE_VIEW_CHAR"));
+	std::vector<zm::vertex> ground_vertices;
+	std::vector<uint32_t> ground_indices;
+	if (!char_specs.empty())
+	{
+		ground_vertices = z.vertices;
+		ground_indices = z.indices;
+	}
 	if (!gz.upload(device, copy, std::move(z), why) || !gz.wait(10000))
 	{
 		std::printf("upload: %s\n", why.empty() ? "not finished in 10 s" : why.c_str());
@@ -841,6 +1171,201 @@ int main(int argc, char **argv)
 			for (int c = 4; c < 7; ++c)
 				fx_lamps[k + c] *= 0.3f;
 	}
+	// ZONE_VIEW_CHAR (the header has the options): the characters into the cache, each posed and stood on the ground
+	std::vector<view_char> chars;
+	float char_actors[4 * 4] = {};
+	const bool chars_hidden = GetEnvironmentVariableA("ZONE_VIEW_CHAR_HIDE", nullptr, 0) != 0;
+	if (!char_specs.empty())
+	{
+		namespace inj = ch::inject;
+		const std::vector<std::string> places = split_bar(std::getenv("ZONE_VIEW_CHAR_AT")), yaws = split_bar(std::getenv("ZONE_VIEW_CHAR_YAW"));
+		ch::cache::set_detail(false);
+		for (size_t k = 0; k < char_specs.size() && k < 3; ++k)
+		{
+			view_char c;
+			std::string char_why;
+			if (!spec_of(char_specs[k], uint32_t(k), c, char_why))
+			{
+				std::printf("ZONE_VIEW_CHAR: %s\n", char_why.c_str());
+				return 1;
+			}
+			load_into_cache(read_dats(c.dats), uint32_t(k), c);
+			if (c.meshes.empty())
+			{
+				std::printf("ZONE_VIEW_CHAR: no mesh in %s\n", c.dats.c_str());
+				return 1;
+			}
+			// (where: "x,y,z" its feet as given; "x,z" on the ground under there; none: 4 yalms in front of the camera on the
+			// ground, the second and third 1.3 yalms to its right and left)
+			float given[3] = {};
+			const int n = k < places.size() ? std::sscanf(places[k].c_str(), "%f,%f,%f", &given[0], &given[1], &given[2]) : 0;
+			bool grounded = true;
+			if (n == 3)
+				std::memcpy(c.feet, given, sizeof(given));
+			else
+			{
+				const float ahead[2] = { top ? 0.0f : std::sin(yaw), top ? 0.0f : std::cos(yaw) }, right[2] = { std::cos(yaw), -std::sin(yaw) };
+				const float side = k == 0 ? 0.0f : k == 1 ? 1.3f : -1.3f;
+				c.feet[0] = n == 2 ? given[0] : (top ? at[0] : eye[0] + 4.0f * ahead[0]) + side * right[0];
+				c.feet[2] = n == 2 ? given[1] : (top ? at[2] : eye[2] + 4.0f * ahead[1]) + side * right[1];
+				const float from = top ? lo[1] - 100.0f : eye[1];
+				grounded = ground_under(d, ground_vertices, ground_indices, c.feet[0], c.feet[2], from, c.feet[1]);
+				if (!grounded)
+					c.feet[1] = top ? at[1] : eye[1] + 2.5f;
+			}
+			// (which way it faces: ZONE_VIEW_CHAR_YAW in degrees as the view's, from +z toward +x; none: the camera)
+			float facing = std::atan2(eye[0] - c.feet[0], eye[2] - c.feet[2]);
+			if (k < yaws.size() && !yaws[k].empty())
+				facing = std::strtof(yaws[k].c_str(), nullptr) * 0.0174533f;
+			c.yaw = facing;
+			// (the model's front is its +x: turned about y so that it looks along the facing, then moved so the lowest of
+			// its skinned vertices is on the ground)
+			float mlo[3], mhi[3];
+			box_of(c, c.pose, mlo, mhi);
+			const float sn = -std::cos(facing), cs = std::sin(facing);
+			c.placed = c.pose;
+			for (ch::bone &b : c.placed)
+			{
+				for (int row = 0; row < 4; ++row)
+				{
+					const float x = b.m[row * 3], zz = b.m[row * 3 + 2];
+					b.m[row * 3] = x * cs + zz * sn;
+					b.m[row * 3 + 2] = -x * sn + zz * cs;
+				}
+				b.m[9] += c.feet[0];
+				b.m[10] += c.feet[1] - mhi[1];
+				b.m[11] += c.feet[2];
+			}
+			box_of(c, c.placed, c.lo, c.hi);
+			std::printf("ZONE_VIEW_CHAR %zu: %s (%s): %zu meshes, %u textures, %zu bones, %.2f yalms tall; its feet at %.2f %.2f %.2f%s, facing %.0f degrees\n", k,
+				c.spec.c_str(), c.dats.c_str(), c.meshes.size(), c.textures, c.pose.size(), mhi[1] - mlo[1], c.feet[0], c.feet[1], c.feet[2],
+				n == 3 ? "" : grounded ? " (on the ground found there)" : " (NO GROUND FOUND under there: 2.5 yalms under the camera)", facing / 0.0174533f);
+			chars.push_back(std::move(c));
+		}
+		ch::cache::frame_tick(device, 1.0);
+		bool settled = ch::cache::settle(60000);
+		size_t wanted = 0;
+		for (const view_char &c : chars)
+			wanted += c.meshes.size();
+		for (int i = 0; i < 400 && ch::cache::get_counts().meshes_ready < wanted; ++i)
+			Sleep(50);
+		settled = settled && ch::cache::settle(60000);
+		std::string char_why;
+		if (!settled || !inj::prepare(device, char_why))
+		{
+			std::printf("ZONE_VIEW_CHAR: %s\n", settled ? char_why.c_str() : "the meshes and textures weren't on the GPU in time");
+			return 1;
+		}
+		std::printf("ZONE_VIEW_CHAR: %s\n", ch::cache::status()[0].c_str());
+		// (as the plugin sets them: per pixel by default, no detail maps; the zone's sun for their share of it; none of the
+		// zone's lamps handed over, the game's own lamp slot standing: main.cpp follow_nativechars)
+		inj::set_options(ch::options::kPerPixelByDefault, false);
+		inj::set_sun(sun_dir, 1.0f);
+		inj::set_lamps(nullptr, 0);
+		inj::set_clock(3.0);
+		// (their capsules for World FX, as the add-on hands the actors near: the feet and a size, the lamps' shadows and the
+		// grass pushed aside; after ZONE_VIEW_BODY's when there is one. Their meshes into the casters' map: set_casters)
+		uint32_t actor_count = fl.actor_count;
+		if (actor_count != 0)
+			std::memcpy(char_actors, body, sizeof(body));
+		for (const view_char &c : chars)
+			if (actor_count < 4 && !chars_hidden)
+			{
+				const float a[4] = { c.feet[0], c.feet[1], c.feet[2], (c.hi[1] - c.lo[1]) / 2.3f };
+				std::memcpy(char_actors + actor_count++ * 4, a, sizeof(a));
+			}
+		fl.actors = actor_count != 0 ? char_actors : nullptr;
+		fl.actor_count = actor_count;
+		if (fx)
+			wfx.set_casters(inj::caster_hook(), nullptr);
+	}
+	// The characters at their marker, after the zone pass and before the blades: this frame's models published as the
+	// game side publishes them (the opaque walk's seq), drawn by the plugin's own injection into the world and its depth
+	ch::inject::world char_world;
+	char_world.rt = target;
+	char_world.ds = depth;
+	char_world.rt_format = DXGI_FORMAT_R8G8B8A8_UNORM;
+	char_world.ds_format = DXGI_FORMAT_D24_UNORM_S8_UINT;
+	auto chars_at_end = [&](ID3D12GraphicsCommandList *l, uint32_t seq, bool drawn) {
+		if (chars.empty())
+			return;
+		ch::frame &cf = ch::begin_frame(seq);
+		std::memcpy(cf.view_proj, vp.m, sizeof(cf.view_proj));
+		std::memcpy(cf.projection, proj.m, sizeof(cf.projection));
+		cf.projection_read = true;
+		std::memcpy(cf.fog, f.fog, sizeof(cf.fog));
+		cf.fog_start = f.fog_start;
+		cf.fog_end = f.fog_end;
+		cf.camera = true;
+		for (const view_char &c : chars)
+		{
+			ch::model_entry &m = cf.model[cf.models];
+			m = ch::model_entry();
+			m.actor = 0xAC700000u + cf.models;
+			m.colour = 0x80808080u;
+			m.flags = drawn ? ch::kNative : 0; // (not kNative: the game's to draw, so nothing of it here)
+			// (its lights as the game sets them for an actor, from the frame's: the sun, the ambient; and the game's own lamp
+			// slot, the zone's strongest lamp at its root turned directional, its colour times its weight there)
+			ch::light8 sun_light = {};
+			sun_light.type = 3;
+			for (int k = 0; k < 3; ++k)
+			{
+				sun_light.diffuse[k] = f.sun[k];
+				sun_light.direction[k] = -f.sun_dir[k];
+			}
+			m.lights[0] = sun_light;
+			const float *root = c.placed[0].m + 9;
+			float best = 0.0f;
+			for (uint32_t k = 0; k < f.lamp_count; ++k)
+			{
+				const hifi::zone::frame_lamp &lamp = f.lamps[k];
+				const float to[3] = { root[0] - lamp.pos[0], root[1] - lamp.pos[1], root[2] - lamp.pos[2] };
+				const float far2 = to[0] * to[0] + to[1] * to[1] + to[2] * to[2];
+				if (far2 >= lamp.range * lamp.range)
+					continue;
+				const float weight = 1.0f / std::max(far2 * lamp.attenuation2, 1e-4f);
+				const float strength = weight * (0.2126f * lamp.colour[0] + 0.7152f * lamp.colour[1] + 0.0722f * lamp.colour[2]);
+				if (strength <= best)
+					continue;
+				best = strength;
+				ch::light8 slot = {};
+				slot.type = 3;
+				for (int a = 0; a < 3; ++a)
+				{
+					slot.diffuse[a] = lamp.colour[a] * weight;
+					slot.direction[a] = to[a] / std::sqrt(std::max(far2, 1e-6f));
+				}
+				m.lights[1] = slot;
+			}
+			auto byte_of = [](float v) { return uint32_t(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f); };
+			m.ambient = 0xFF000000u | (byte_of(f.ambient[0]) << 16) | (byte_of(f.ambient[1]) << 8) | byte_of(f.ambient[2]);
+			m.tfactor = 0x80808080u;
+			m.first_instance = cf.instances;
+			m.instances = 1;
+			ch::instance_entry &ie = cf.instance[cf.instances++];
+			ie.first_bone = cf.bones;
+			ie.bones = uint32_t(c.placed.size());
+			std::copy(c.placed.begin(), c.placed.end(), cf.palette + cf.bones);
+			cf.bones += ie.bones;
+			ie.first_mesh = cf.meshes;
+			ie.meshes = uint32_t(c.meshes.size());
+			uint32_t hidden = 0;
+			for (size_t k = 0; k < c.meshes.size(); ++k)
+			{
+				cf.mesh[cf.meshes + k].mesh = c.meshes[k];
+				hidden |= ch::os2::hidden_by(ch::cache::mesh_hides(c.meshes[k]));
+			}
+			m.hidden = hidden;
+			cf.meshes += ie.meshes;
+			cf.models++;
+		}
+		ch::publish_opaque(cf);
+		ch::cache::publish_palettes(cf, 0, cf.bones);
+		ch::cache::frame_tick(device, 1.0);
+		const D3D12_RESOURCE_STATES planes[2] = { D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_DEPTH_WRITE };
+		ch::inject::set_depth_planes(depth, planes);
+		ch::inject::on_chars_end(l, char_world, seq & 15);
+	};
 	std::memcpy(fl.sun, sun_dir, sizeof(fl.sun));
 	fl.sun_shadow = 0.55f;
 	if (char sv[16] = ""; GetEnvironmentVariableA("ZONE_VIEW_SHADOW", sv, sizeof(sv)) != 0)
@@ -978,6 +1503,7 @@ int main(int argc, char **argv)
 			hifi::light::end(list);
 		if (stamps != nullptr)
 			list->EndQuery(stamps, D3D12_QUERY_TYPE_TIMESTAMP, 1);
+		chars_at_end(list, uint32_t(n), !chars_hidden);
 		blades_at_zone_end(list);
 		if (stamps != nullptr)
 			list->EndQuery(stamps, D3D12_QUERY_TYPE_TIMESTAMP, 2);
@@ -1037,6 +1563,7 @@ int main(int argc, char **argv)
 			hifi::light::end(list);
 		if (stamps != nullptr)
 			list->EndQuery(stamps, D3D12_QUERY_TYPE_TIMESTAMP, 1);
+		chars_at_end(list, uint32_t(last), !chars_hidden);
 		if (fx)
 			blades_at_zone_end(list);
 		if (stamps != nullptr)
@@ -1089,6 +1616,25 @@ int main(int argc, char **argv)
 	src.pResource = target;
 	src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
 	list->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+	// (ZONE_VIEW_CHAR: the characters once more alone on a cleared target and depth, read back for which pixels are
+	// theirs: the numbers below. After the picture is copied out: nothing of it changes.)
+	ID3D12Resource *mask_back = nullptr;
+	if (!chars.empty())
+	{
+		device->CreateCommittedResource(&rb, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&mask_back));
+		barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_SOURCE;
+		barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
+		list->ResourceBarrier(1, &barrier);
+		const float none[4] = { 1.0f, 0.0f, 1.0f, 0.0f };
+		list->ClearRenderTargetView(t.rtv, none, 0, nullptr);
+		list->ClearDepthStencilView(t.dsv, D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL, 1.0f, 0, 0, nullptr);
+		chars_at_end(list, uint32_t(last) + 1, true);
+		barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
+		barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
+		list->ResourceBarrier(1, &barrier);
+		dst.pResource = mask_back;
+		list->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+	}
 	list->Close();
 	ID3D12CommandList *lists[] = { list };
 	t0 = std::chrono::steady_clock::now();
@@ -1137,6 +1683,92 @@ int main(int argc, char **argv)
 			}
 	if (alpha1)
 		std::printf("%u pixels with alpha 1\n", ones);
+	// (ZONE_VIEW_CHAR's numbers: each character's pixels in the picture, those the lone pass drew inside its box on
+	// screen, whatever stands in front of it in the picture counted with them; and the ground round its feet, the
+	// pixels of a square 1.6 yalms across lying there that are no character's. Brightness 0..255 of the picture as it
+	// is. With ZONE_VIEW_CHAR_HIDE the same pixels of the picture without the characters.)
+	if (mask_back != nullptr)
+	{
+		uint8_t *mask = nullptr;
+		mask_back->Map(0, nullptr, reinterpret_cast<void **>(&mask));
+		auto theirs = [&](UINT x, UINT y) {
+			const uint8_t *q = mask + size_t(y) * pitch + x * 4;
+			return !(q[0] == 255 && q[1] == 0 && q[2] == 255);
+		};
+		auto luma = [&](const uint8_t *q) { return 0.2126 * q[0] + 0.7152 * q[1] + 0.0722 * q[2]; };
+		auto on_screen = [&](const float p[3], float s[2]) {
+			float o[4] = {};
+			const float q[4] = { p[0], p[1], p[2], 1.0f };
+			for (int j = 0; j < 4; ++j)
+				for (int k = 0; k < 4; ++k)
+					o[j] += q[k] * vp.m[k * 4 + j];
+			s[0] = (o[0] / o[3] * 0.5f + 0.5f) * float(W);
+			s[1] = (0.5f - o[1] / o[3] * 0.5f) * float(H);
+			return o[3] > 0.0f;
+		};
+		for (size_t k = 0; k < chars.size(); ++k)
+		{
+			const view_char &c = chars[k];
+			float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f, gx0 = 1e9f, gx1 = -1e9f, gy0 = 1e9f, gy1 = -1e9f;
+			bool seen = true;
+			for (int corner = 0; corner < 8; ++corner)
+			{
+				const float p[3] = { corner & 1 ? c.hi[0] : c.lo[0], corner & 2 ? c.hi[1] : c.lo[1], corner & 4 ? c.hi[2] : c.lo[2] };
+				const float g[3] = { c.feet[0] + (corner & 1 ? 0.8f : -0.8f), c.feet[1], c.feet[2] + (corner & 4 ? 0.8f : -0.8f) };
+				float s[2];
+				seen = on_screen(p, s) && seen;
+				x0 = std::min(x0, s[0]), x1 = std::max(x1, s[0]), y0 = std::min(y0, s[1]), y1 = std::max(y1, s[1]);
+				seen = on_screen(g, s) && seen;
+				gx0 = std::min(gx0, s[0]), gx1 = std::max(gx1, s[0]), gy0 = std::min(gy0, s[1]), gy1 = std::max(gy1, s[1]);
+			}
+			if (!seen)
+			{
+				std::printf("  character %zu: behind the camera\n", k);
+				continue;
+			}
+			auto span = [](float a, float b, UINT size, UINT &from, UINT &to) {
+				from = UINT(std::clamp(a, 0.0f, float(size)));
+				to = UINT(std::clamp(b + 1.0f, 0.0f, float(size)));
+			};
+			UINT ax, bx, ay, by;
+			span(x0, x1, W, ax, bx);
+			span(y0, y1, H, ay, by);
+			double sum = 0.0, rgb[3] = {}, half[2] = {};
+			uint32_t count = 0, half_count[2] = {};
+			const UINT middle = (ay + by) / 2;
+			for (UINT y = ay; y < by; ++y)
+				for (UINT x = ax; x < bx; ++x)
+					if (theirs(x, y))
+					{
+						const uint8_t *q = pixels + size_t(y) * pitch + x * 4;
+						sum += luma(q);
+						for (int a = 0; a < 3; ++a)
+							rgb[a] += q[a];
+						half[y < middle ? 0 : 1] += luma(q);
+						half_count[y < middle ? 0 : 1]++;
+						count++;
+					}
+			span(gx0, gx1, W, ax, bx);
+			span(gy0, gy1, H, ay, by);
+			double ground = 0.0;
+			uint32_t ground_count = 0;
+			for (UINT y = ay; y < by; ++y)
+				for (UINT x = ax; x < bx; ++x)
+					if (!theirs(x, y))
+					{
+						ground += luma(pixels + size_t(y) * pitch + x * 4);
+						ground_count++;
+					}
+			const double mean = count != 0 ? sum / count : 0.0, ground_mean = ground_count != 0 ? ground / ground_count : 0.0;
+			std::printf("  character %zu%s: %u pixels (x %.0f..%.0f, y %.0f..%.0f), mean brightness %.1f (rgb %.0f %.0f %.0f; its upper half %.1f, its lower %.1f); the ground round "
+				"its feet %.1f (%u pixels); character / ground %.2f\n", k, chars_hidden ? " (hidden: the picture without it)" : "", count, x0, x1, y0, y1, mean,
+				count != 0 ? rgb[0] / count : 0.0, count != 0 ? rgb[1] / count : 0.0, count != 0 ? rgb[2] / count : 0.0, half_count[0] != 0 ? half[0] / half_count[0] : 0.0,
+				half_count[1] != 0 ? half[1] / half_count[1] : 0.0, ground_mean, ground_count, ground_mean > 0.0 ? mean / ground_mean : 0.0);
+		}
+		mask_back->Unmap(0, nullptr);
+		for (const std::string &line : ch::inject::status())
+			std::printf("  %s\n", line.c_str());
+	}
 	const bool written = write_bmp(out, pixels, W, H, pitch);
 	std::printf("map %u from %.1f %.1f %.1f: renderer made in %.0f ms; %u objects, %u draws, %u triangles (%u skipped), recorded in %.1f ms, drawn in %.0f ms -> %s\n",
 		map, eye[0], eye[1], eye[2], init_ms, st.objects, st.draws, st.triangles, st.skipped, record_ms, gpu_ms, written ? out : "NOT WRITTEN");
@@ -1149,6 +1781,12 @@ int main(int argc, char **argv)
 		gz.pack().owner = 0;
 		hifi::pack::stream::stop();
 		hifi::retire::release_all();
+	}
+	if (!chars.empty())
+	{
+		// (the character renderer and the cache's worker let go before the process ends)
+		ch::inject::release();
+		ch::cache::stop();
 	}
 	dump::unmap(base);
 	return written ? 0 : 1;
