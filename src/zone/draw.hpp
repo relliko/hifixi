@@ -21,6 +21,7 @@
 
 #include <d3d12.h>
 #include "frame.hpp"
+#include "../host/pipewarm.hpp"
 #include <cstdint>
 #include <mutex>
 #include <string>
@@ -83,6 +84,8 @@ namespace hifi::zone
 		bool init(ID3D12Device *device, std::string &why);
 		bool ready() const { return _root != nullptr; }
 		void release();
+		// Every pipeline it draws with into a world of these formats (after init, before its first draw; pipewarm.hpp)
+		void make_pipelines(const pipewarm::formats &world);
 
 		// The frame's objects onto the list. `frame_number` picks the upload ring's slot: each slot is rewritten every
 		// kFrames frames, so the GPU must have finished the frame kFrames before (it never runs that far behind).
@@ -116,6 +119,8 @@ namespace hifi::zone
 
 	private:
 		ID3D12PipelineState *pipeline(const draw_target &t, bool blended, int cull, bool door);
+		static uint64_t pipeline_key(const draw_target &t, bool blended, int cull, bool door);
+		void describe(const draw_target &t, bool blended, int cull, bool door, D3D12_GRAPHICS_PIPELINE_STATE_DESC &d) const;
 		void make_breadcrumbs(ID3D12Device *device);
 
 		static constexpr int kNotedFrames = 4;

@@ -274,7 +274,17 @@ int main(int argc, char **argv)
 	check(gz.upload(device, copy, std::move(z), why) && gz.wait(10000), "on the GPU (its copy queue)" + why);
 	check(gz_red.upload(device, copy, std::move(z_red), why) && gz_red.wait(10000) && red_levels > 0, "  and a copy with a red second level in " +
 		std::to_string(red_levels) + " of its textures" + why);
-	check(inj::prepare(device, why), "the renderer made" + (why.empty() ? "" : ": " + why));
+	{
+		// (on its thread with every pipeline, as the plugin has it made: no draw below may make one, checked at the end)
+		hifi::pipewarm::formats world;
+		world.world = DXGI_FORMAT_R8G8B8A8_UNORM;
+		int waits = 0;
+		const ULONGLONG began = GetTickCount64();
+		hifi::pipewarm::state made;
+		while ((made = inj::prepare_ahead(device, world, why)) == hifi::pipewarm::state::waiting && ++waits < 12000)
+			Sleep(10);
+		check(waits > 0 && made == hifi::pipewarm::state::up && inj::ready(), "the renderer made on its thread, every pipeline ahead (" + std::to_string(GetTickCount64() - began) + " ms)" + (why.empty() ? "" : ": " + why));
+	}
 	inj::set_options(GetEnvironmentVariableA("ZONE_PERPIXEL", nullptr, 0) != 0); // (the per-pixel option: ZONE_PERPIXEL=1)
 
 	// dgVoodoo's world: typeless resources, UNORM / D24S8 views
@@ -848,6 +858,10 @@ int main(int argc, char **argv)
 		std::printf("%s", hifi::zone::breadcrumb_report().c_str());
 		for (const std::string &s : inj::status())
 			std::printf("  %s\n", s.c_str());
+	{
+		const auto &late = hifi::pipewarm::late();
+		check(late.made == 0, "no pipeline made at a draw: " + std::to_string(late.made) + " (the longest " + std::to_string(late.longest_ms) + " ms)");
+	}
 		if (failures == 0)
 			std::printf("\nall passed (%d)\n", passes);
 		else
@@ -1759,6 +1773,10 @@ int main(int argc, char **argv)
 		small_heap->Release();
 	}
 	dump::unmap(base);
+	{
+		const auto &late = hifi::pipewarm::late();
+		check(late.made == 0, "no pipeline made at a draw: " + std::to_string(late.made) + " (the longest " + std::to_string(late.longest_ms) + " ms)");
+	}
 	std::printf("%s\n", hifi::shadercache::status().c_str());
 	if (failures == 0)
 		std::printf("\nall passed (%d)\n", passes);
