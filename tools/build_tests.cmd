@@ -1,6 +1,6 @@
 @echo off
 rem Builds chosen offline tests only, after "build.cmd quick" (which builds the engine they link): the names of build.cmd's
-rem test blocks to build, any of grass zoneinject charinject modelactor charsdata charmodel zoneview surroundings actorsdraw motion motionplay engine (the render engine they link). "build.cmd" builds them all; this is for iterating on one.
+rem test blocks to build, any of grass zoneinject charinject modelactor charsdata charmodel zoneview surroundings actorsdraw motion motionplay ground engine (the render engine they link). "build.cmd" builds them all; this is for iterating on one.
 setlocal
 cd /d "%~dp0.."
 set "VSDIR="
@@ -18,12 +18,14 @@ if defined SDKINC (
 )
 if not exist build\test mkdir build\test
 rem (each test its own objects: several of these may run side by side)
-for %%d in (charinject charsdata charmodel zoneview surroundings actorsdraw motion motionplay) do if not exist build\test\%%d mkdir build\test\%%d
+for %%d in (charinject charsdata charmodel zoneview surroundings actorsdraw motion motionplay ground) do if not exist build\test\%%d mkdir build\test\%%d
 set "PACK_CHARS=src\pack\stream.cpp src\pack\pack.cpp src\pack\validate.cpp src\pack\hash.cpp src\pack\pack_write.cpp src\pack\bc2.cpp src\chars\charpack.cpp"
 set "CHARS=src\game\charslot.cpp src\chars\marks.cpp src\game\charmodel.cpp src\chars\charframe.cpp src\chars\cache.cpp src\chars\os2.cpp src\chars\tex.cpp"
 
 rem (the character motion solver, no game or graphics code: docs\character-motion.md)
 set "MOTION=src\motion\skeleton.cpp src\motion\bodies.cpp src\motion\solver.cpp"
+rem (the zone's ground, from the game's files)
+set "GROUND=src\motion\ground.cpp src\bake\collision.cpp src\bake\dat.cpp src\bake\dat_core.cpp src\game\game.cpp"
 
 :next
 if "%~1"=="" exit /b 0
@@ -72,6 +74,11 @@ if /i "%~1"=="motion" (
   cl /nologo /MP /std:c++20 /O2 /MT /EHsc /W4 /permissive- /utf-8 /DWIN32_LEAN_AND_MEAN /DNOMINMAX /DNDEBUG ^
     tests\motion_test.cpp %MOTION% /Fo"build\test\motion\\" /Fe"build\motion_test.exe" /link /NOLOGO || exit /b 1
   echo Built build\motion_test.exe
+)
+if /i "%~1"=="ground" (
+  cl /nologo /MP /std:c++20 /O2 /MT /EHa /W4 /permissive- /utf-8 /DWIN32_LEAN_AND_MEAN /DNOMINMAX /DNDEBUG ^
+    tests\ground_test.cpp %GROUND% /Fo"build\test\ground\\" /Fe"build\ground_test.exe" /link /NOLOGO user32.lib || exit /b 1
+  echo Built build\ground_test.exe
 )
 if /i "%~1"=="motionplay" (
   cl /nologo /MP /std:c++20 /O2 /MT /EHsc /W4 /permissive- /utf-8 /DWIN32_LEAN_AND_MEAN /DNOMINMAX /DNDEBUG ^
