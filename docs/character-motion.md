@@ -95,6 +95,8 @@ If anything is missing or a number isn't finite, the character is drawn exactly 
   demo's 25% and 39% are the Mithra's.
 - On a stop, each foot decides once: near its place it stays, otherwise it goes straight there. No extra settling steps.
 - The hips lower so both feet reach, between 42 cm down and 14 cm up for the Mithra, scaled by leg length for others.
+- On ground steeper than 25 degrees (all of it from 32) the hips go further down for a planted foot ahead of the body
+  that its leg can't reach, and faster once the character stands. The demo had no ground that steep.
 - Knees bend only on the game's own hinges, within the range the race's own motions use.
 - **Ankles stay within 15 degrees of the animation on uneven ground and 24 degrees elsewhere.** This is the fix Alex
   asked for.

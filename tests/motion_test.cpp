@@ -366,6 +366,56 @@ namespace
 		}
 	}
 
+	constexpr double kSteepLeft = 0.045, kSteepStop = 0.3; // (yalms; seconds, over the walk's three stops)
+	// Up, down and across a hillside steeper than the demo's: the ankles where the ground has them, bar what the leg's
+	// stretch at the end of a step takes on level ground
+	void test_steep()
+	{
+		for (const want_body &w : kBodies)
+		{
+			mo::skeleton sk;
+			mo::body b;
+			if (!load_body(w.name, sk, b))
+				continue;
+			// how high the planted ankles are over the pose's own height from the ground, on average
+			const auto high = [&](const mo::surface &g, float yaw, double &stop) {
+				recording r;
+				const float to[3] = { 0, 0, 0 };
+				if (!r.load(kRecordings + "in_" + w.name + "_stairs.bin") || !r.move(g, to, yaw, 0))
+					return 1e9;
+				how h;
+				h.measured = true;
+				const played p = play(r, sk, b, &g, h);
+				double sum = 0;
+				double hung[2] = {}; // (over 5 cm up while it stands)
+				int n = 0;
+				for (uint32_t i = 0; i < r.steps; ++i)
+					for (int k = 0; k < 2; ++k)
+					{
+						if (!(p.held[i] >> k & 1))
+							continue;
+						const mo::bone &a = p.out[i][b.legs[k].ankle], &t = p.out[i][b.legs[k].toe];
+						const float mid[3] = { (a.m[9] + t.m[9]) / 2, a.m[10], (a.m[11] + t.m[11]) / 2 };
+						float y, normal[3];
+						g.at(mid, y, normal);
+						const double off = double(y) - a.m[10] - (r.step(i)[2] - r.pose(i)[b.legs[k].ankle].m[10]);
+						const float *v = r.step(i);
+						if (std::hypot(v[5], v[7]) > 0.05f)
+							sum += std::max(0.0, off), n++;
+						else if (off > 0.05)
+							hung[k] += 1.0 / 120;
+					}
+				stop = std::max({ stop, hung[0], hung[1] });
+				return n ? sum / n : 1e9;
+			};
+			double none = 0, stop = 0, worst = 0;
+			const double level = high(scenes::ground("run"), 0, none);
+			for (const float yaw : { 0.0f, 1.5708f, 3.14159f })
+				worst = std::max(worst, high(steep_hill(), yaw, stop));
+			check(worst < level + kSteepLeft && stop < kSteepStop, std::string(w.name) + ": on a steep hill planted feet hang " + num(worst * 100, 1) + " cm, on the level " + num(level * 100, 1) + "; after its stops a foot hangs " + num(stop, 2) + " s in all at most");
+		}
+	}
+
 	void test_time()
 	{
 		std::vector<recording> all;
@@ -687,6 +737,7 @@ int main()
 	test_stops();
 	test_steps();
 	test_robust();
+	test_steep();
 	test_time();
 	std::printf("%d passed, %d failed\n", passes, failures);
 	return failures != 0;

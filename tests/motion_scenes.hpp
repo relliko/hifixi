@@ -62,6 +62,18 @@ namespace scenes
 			return std::fabs(y - p[1]) < 1.5f;
 		}
 	};
+	// A steep hillside, as Lower Jeuno's ramp and West Ronfaure's: 33 degrees, up along x
+	struct steep_hill : mo::surface
+	{
+		static constexpr float kUp = 0.65f;
+		bool at(const float p[3], float &y, float n[3]) const override
+		{
+			const float l = std::sqrt(kUp * kUp + 1);
+			y = -kUp * p[0];
+			n[0] = -kUp / l, n[1] = -1 / l, n[2] = 0;
+			return true;
+		}
+	};
 	struct recording
 	{
 		uint32_t bones = 0, steps = 0, width = 0;

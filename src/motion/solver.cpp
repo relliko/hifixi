@@ -18,6 +18,7 @@ namespace hifi::motion
 		constexpr float kHipsDown = -0.42f, kHipsUp = 0.14f;
 		constexpr float kAnkleFlat = 24.0f * kDeg, kAnkleUneven = 15.0f * kDeg, kHipSwing = 38.0f * kDeg;
 		constexpr float kGroundApart = 0.35f, kFeetFade = 0.2f;
+		constexpr float kSteep = 25.0f * kDeg, kSteepest = 32.0f * kDeg; // (where the hips go down further for the feet)
 		constexpr float kStepEdge = 0.06f, kStepSlide = 0.15f; // (a foot across a stair's edge: moved along itself to one step)
 		// Steps: the game puts a character on each at once, a jump of 25 cm at Lower Jeuno's; the body goes up along them
 		// instead, over so much of the way to either side of each edge (a step's depth there: the edges' shares then add up
@@ -541,7 +542,28 @@ namespace hifi::motion
 
 				// the hips down so that both feet reach
 				const float lo = std::min(hs[0], hs[1]), hi = std::max(hs[0], hs[1]);
-				const float dy = pull(s.hips, std::clamp(lo + (hi - lo) * 0.5f * std::max(moving, in.fighting ? 0.9f : 0.0f), kHipsDown * z, kHipsUp * z), 9.0f, t);
+				float hips = lo + (hi - lo) * 0.5f * std::max(moving, in.fighting ? 0.9f : 0.0f);
+				// (steep ground, past what the demo had: further down for a planted foot its leg can't reach, by what the
+				// ground adds only, as at the end of a step on level ground the leg is stretched too)
+				float quick = 9.0f; // (standing, the hips are down by when a small step lands)
+				for (int i = 0; i < 2; ++i)
+				{
+					const leg &l = r.b.legs[i];
+					const float steep = smooth(kSteep, kSteepest, std::acos(std::clamp(-g[i].normal.y, 0.0f, 1.0f)));
+					if (!s.foot[i].planted || steep <= 0.0f)
+						continue;
+					if (!going)
+						quick = std::max(quick, 9.0f + 11.0f * steep);
+					const v3 to = g[i].at - r.P[l.hip];
+					const float has = l.reach > 0.0f ? l.reach * l.length * r.scale[l.hip][0] : len(g[i].ankle0 - r.P[l.hip]);
+					const float down = std::sqrt(std::max(0.0f, has * has - to.x * to.x - to.z * to.z));
+					const float drop = std::max(0.0f, to.y - down) - std::max(0.0f, to.y + hs[i] - down);
+					// (going uphill the foot left behind lifts its heel instead: lower hips would cramp the leg in front)
+					const float ahead = 1.0f - moving * (1.0f - smooth(-0.1f * z, 0.1f * z, dot(g[i].at - root, way)));
+					if (drop > 0.0f)
+						hips = std::min(hips, hips + (std::max(lo, -drop) - hips) * (1.0f - g[i].lift) * steep * ahead);
+				}
+				const float dy = pull(s.hips, std::clamp(hips, kHipsDown * z, kHipsUp * z), quick, t);
 				r.move(kHips, kUp * (dy * share));
 
 				for (int i = 0; i < 2; ++i)
