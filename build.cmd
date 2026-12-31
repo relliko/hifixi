@@ -233,6 +233,10 @@ cl /nologo /MP /std:c++20 /O2 /MT /EHa /W4 /permissive- /utf-8 /DWIN32_LEAN_AND_
   tests\menu_test.cpp src\ui\menu.cpp src\settings\schema.cpp src\backend\backend.cpp ^
   %PASSES% %GAME% %ZONE% %CHARS% %CHARS_DRAW% %UPSCALE% build\engine\worldfx_engine.lib build\framegen\ffx_fg.lib /Fo"build\test\\" /Fe"build\menu_test.exe" /link /NOLOGO user32.lib dxgi.lib || exit /b 1
 echo Built build\menu_test.exe
+rem The texture pack made from the menu, against a stand-in for the tool (this test itself): build\maker_test.exe
+cl /nologo /MP /std:c++20 /O2 /MT /EHsc /W4 /permissive- /utf-8 /DWIN32_LEAN_AND_MEAN /DNOMINMAX tests\maker_test.cpp src\pack\maker.cpp ^
+  /Fo"build\test\\" /Fe"build\maker_test.exe" /link /NOLOGO || exit /b 1
+echo Built build\maker_test.exe
 
 rem The game side's feed on both FFXiMain dumps, World FX's functions stubbed: build\feed_test.exe
 cl /nologo /MP /std:c++20 /O2 /MT /EHa /W4 /permissive- /utf-8 /DWIN32_LEAN_AND_MEAN /DNOMINMAX /DNDEBUG ^
