@@ -64,6 +64,7 @@
 #include "../src/pack/validate.hpp"
 #include "../src/render/sun_shadows.hpp"
 #include "../src/zone/light_split.hpp"
+#include "settings_stubs.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -612,12 +613,6 @@ LONG WINAPI report_crash(EXCEPTION_POINTERS *e)
 
 extern "C" int __cdecl hifixi_option(const char *, const char *, char *, uint32_t) { return 0; }
 extern "C" void __cdecl hifixi_set_option(const char *, const char *, const char *) {}
-extern "C" int __cdecl worldfx_setting(const char *, char *, uint32_t) { return 0; }
-extern "C" const char *__cdecl worldfx_folder() { return ""; }
-namespace hifi::backend
-{
-	void log(int, const char *) {} // (src/chars/chartest.cpp's lines; the backend isn't linked here)
-}
 
 int main(int argc, char **argv)
 {

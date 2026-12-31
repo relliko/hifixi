@@ -1506,7 +1506,7 @@ public:
 				if (m.present != nullptr)
 					m.present(now, p.in_game);
 			// (only while World FX draws into the game's world: on another output its files would go unused)
-			if (const uint32_t zone = hifi::game::feed::zone(); zone != m_zone && worldfx_drawing() != 0)
+			if (const uint32_t zone = hifi::game::feed::zone(); zone != m_zone && worldfx::drawing() != 0)
 			{
 				m_zone = zone;
 				hifi::bake::runner::zone_entered(zone);

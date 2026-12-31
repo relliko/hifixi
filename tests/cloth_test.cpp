@@ -35,6 +35,7 @@
 #include "../src/game/motionfeed.hpp"
 #include "../src/game/slotmark.hpp"
 #include "game_dump.hpp"
+#include "settings_stubs.hpp"
 #include <d3d12.h>
 #include <dxgi1_4.h>
 #include <cmath>
@@ -853,8 +854,6 @@ namespace
 // (HiFi XI's options and World FX's settings: not looked at)
 extern "C" int __cdecl hifixi_option(const char *, const char *, char *, uint32_t) { return 0; }
 extern "C" void __cdecl hifixi_set_option(const char *, const char *, const char *) {}
-extern "C" int __cdecl worldfx_setting(const char *, char *, uint32_t) { return 0; }
-extern "C" const char *__cdecl worldfx_folder() { return ""; }
 
 void *g_hold = nullptr;
 constexpr uintptr_t kHoldFrom = 0x041C0000, kHoldTo = 0x05200000;

@@ -1,6 +1,6 @@
 /*
- * World FX's core (worldfx_core.hpp): grass for FFXI's world and all that's drawn with it (Direct3D 12 only), for
- * whichever host feeds it the events (the World FX ReShade add-on, HiFi XI's plugin).
+ * World FX's core (worldfx_core.hpp): grass for FFXI's world and all that's drawn with it (Direct3D 12 only), fed by
+ * HiFi XI's backend and game side.
  *
  * HiFi XI's own d3d8.dll turns the game's Direct3D 8 into Direct3D 12 command lists and says where the game's passes
  * are (src/host/frameapi.hpp). Which target: the world, the target and depth bound at the zone's marker
@@ -11,18 +11,18 @@
  * depth-tested against the blades.
  *
  * Camera: the game's own (gGame +0x94 view, +0x154 projection, found in FFXiMain.dll by facelift's
- * 'game.sys' pattern). Zone: HiFi XI's game side tells it every frame (worldfx_zone, src/game/feed.cpp); blades for
- * zone N are read from worldfx-grass\N.bin in the host's folder.
+ * 'game.sys' pattern). Zone: HiFi XI's game side tells it every frame (set_zone, src/game/feed.cpp); blades for
+ * zone N are read from worldfx-grass\N.bin in HiFi XI's folder (backend::folder).
  *
  * Lamps: the zone's from worldfx-lamps\N.bin (tools/bake_lamps.py); which are lit now, from the game's light
- * table, which the Ashita addon reads and sends (worldfx_lamps). Their glow goes in with the shading pass.
+ * table, which the game side reads and sends (set_lamps). Their glow goes in with the shading pass.
  * Glows: lights for glowing things the game lights nothing with (Home Point crystals and such, and its additive
- * effects), worked out by the Ashita addon and sent (worldfx_glows); they glow as lamps do.
+ * effects), worked out by the game side and sent (set_glows); they glow as lamps do.
  *
- * Weather: the game's, as the Ashita addon (or HiFi XI's game side) reads and sends it (worldfx_weather). World FX draws
+ * Weather: the game's, as HiFi XI's game side reads and sends it (set_weather). World FX draws
  * rain and snow of its own; and, with its sky on under open sky (weather_all), all of the zone's weather (look::wx:
  * clouds, lightning, dust and sand, wind, heat shimmer, auroras, gloom, a starry sky), so that HiFi XI's game side can
- * leave all of the game's weather out, its sky layers too (worldfx_weather_drawn says what's World FX's own).
+ * leave all of the game's weather out, its sky layers too (weather_drawn says what's World FX's own).
  */
 
 #include "worldfx_core.hpp"
@@ -30,6 +30,7 @@
 #include "vistest.hpp"
 #include "lamp_glow.hpp"
 #include "sun_shadows.hpp"
+#include "../backend/backend.hpp"
 #include <algorithm>
 #include <atomic>
 #include <cctype>
@@ -46,7 +47,7 @@
 
 namespace
 {
-	// The zone and whether a character is in, as the game side last told them (worldfx_zone: 0 none known; in 1 logged
+	// The zone and whether a character is in, as the game side last told them (set_zone: 0 none known; in 1 logged
 	// in, not zoning). check_zone reads the zone's files at the present after a change; until it has, nothing is drawn
 	// (zone_stale: the GPU hung drawing the last zone's grass in the next, 2026-11-01/02)
 	std::atomic<uint32_t> g_told_zone{ 0 };
@@ -62,7 +63,7 @@ namespace
 	std::mutex g_render_mutex;
 	// The zone's files to be read again (worldfx::reload_zone: HiFi XI just made them)
 	std::atomic<bool> g_reload_zone{ false };
-	// The game's world found since its device was attached: World FX draws there (worldfx_drawing: HiFi XI's game side
+	// The game's world found since its device was attached: World FX draws there (drawing: HiFi XI's game side
 	// leaves the game's own water, rain... out only then; never on another output, DXVK or dgVoodoo's Direct3D 11)
 	std::atomic<bool> g_has_drawn{ false };
 	// Grass and the rest go in at the world's end, as our d3d8.dll says it (on_world_end: the first read of the world's
@@ -70,12 +71,12 @@ namespace
 	// At most kMaxPasses drawings between two presents: a full-screen pass at twice the screen's size many
 	// times in one frame is enough to make the GPU time out
 	constexpr uint32_t kMaxPasses = 2;
-	// Nothing is drawn unless the game side says a character is in the game (worldfx_zone's in = 1: logged in, not
+	// Nothing is drawn unless the game side says a character is in the game (set_zone's in = 1: logged in, not
 	// zoning), from the first frame it does. The shading pass (ambient occlusion, relief,
 	// sun shadows) pauses kShadePauseMs whenever the GPU timer says it took more than kShadeMaxMs
-	// (TestShadeMaxMs in ReShade.ini: another limit, for the end-to-end test on WARP, a CPU many times slower
+	// (TestShadeMaxMs in the settings file: another limit, for the tests on WARP, a CPU many times slower
 	// than the GPU). (Until 2026-10-17 everything also waited 60 frames in the field, and the shading pass
-	// 3 s more, against GPU hangs at zone-in; those were the add-on leaving its own state bound after a
+	// 3 s more, against GPU hangs at zone-in; those were World FX leaving its own state bound after a
 	// shading-only pass and the NVIDIA driver's forced anisotropic filtering, and happened with both waits.)
 	constexpr ULONGLONG kShadePauseMs = 5000;
 	constexpr float kShadeMaxMs = 30.0f;
@@ -89,7 +90,7 @@ namespace
 	{
 		std::string source;
 		std::wstring cache; // (the shader cache folder)
-		HMODULE module = nullptr; // (the add-on, held while the thread runs: it can't be unloaded under it)
+		HMODULE module = nullptr; // (the plugin, held while the thread runs: it can't be unloaded under it)
 		grass::shader_code code;
 		bool ok = false, from_cache = false;
 		std::string error;
@@ -119,7 +120,7 @@ namespace
 		worldfx::camera_source_fn camera_source = nullptr;
 		void *camera_source_context = nullptr;
 
-		// Settings ([FFXI_WORLDFX] in ReShade.ini, through the host)
+		// Settings ([worldfx] in HiFi XI's settings file)
 		bool enabled = true;
 		grass::look look;
 
@@ -160,7 +161,7 @@ namespace
 		uint32_t passes_wanted = 0;   // and wanted
 		uint32_t most_wanted = 0;     // the most wanted between two presents so far (logged when it grows past kMaxPasses)
 		bool crash_reports_tried = false;
-		std::string crash_reports = "off (Direct3D 12's device was made before the add-on loaded)";
+		std::string crash_reports = "off (Direct3D 12's device was made before HiFi XI loaded)";
 		bool debug_layer = false;         // D3D12DebugLayer=1: its messages go to worldfx-d3d12-debug.txt
 		std::string debug_layer_status = "off (D3D12DebugLayer=1 turns it on, for a session)";
 		bool shading_logged = false;      // "shading pass on" logged since the game last said in game
@@ -177,7 +178,7 @@ namespace
 		static constexpr uint32_t kDrawings = 8;
 		drawing drawings[kDrawings];
 		uint32_t drawing_count = 0;
-		bool in_game = false;             // the game side says so (worldfx_zone)
+		bool in_game = false;             // the game side says so (set_zone)
 		ULONGLONG in_game_since = 0;      // (GetTickCount64)
 		ULONGLONG shading_paused_until = 0;
 		const char *shading_held = nullptr; // why the shading pass isn't running now (nullptr: it is)
@@ -201,8 +202,8 @@ namespace
 		uint32_t pace_count = 0;
 		uint32_t most_behind = 0; // since the game last said a character is in
 
-		// The game's visibility tests answered from the depth copy (vistest.hpp): on while the worldfx Ashita addon has
-		// pointed the game's calls at the entries below (worldfx_vis_setup); boxes the renderer had no free slot for
+		// The game's visibility tests answered from the depth copy (vistest.hpp): on while the game side has
+		// pointed the game's calls at the entries below (vis_setup); boxes the renderer had no free slot for
 		bool vis_on = false;
 		bool vis_option = true; // VisTest (HiFi XI's game side reads it: on by default; off, the game's own test runs)
 		uint64_t vis_skipped = 0;
@@ -210,8 +211,8 @@ namespace
 		uint32_t vis_points[vistest::kMaxBoxes] = {};
 		vistest::box vis_boxes[vistest::kMaxBoxes] = {};
 
-		// Sun shadows: how dark (the setting), and whether this zone has open sky (worldfx-sunlit.txt next to
-		// the add-on, from tools/sunlit_zones.py; without the file, every zone has)
+		// Sun shadows: how dark (the setting), and whether this zone has open sky (worldfx-sunlit.txt in
+		// HiFi XI's folder, from tools/sunlit_zones.py; without the file, every zone has)
 		float sun_shadows = 0.0f; // (off until its cost is known in game)
 		float moon_shadows = 0.6f; // by night, the moon's: this share of the sun's strength (0 off)
 		// The look over the world as it ends (look::post): tone mapping (with its exposure following the scene), the bloom's
@@ -239,7 +240,7 @@ namespace
 		float test_hour = -1.0f; // (a fixed Vana'diel hour for tests; -1: the real one)
 		float test_shade_max_ms = 0.0f; // (the shading pass's time limit for tests; 0: kShadeMaxMs)
 
-		// The shaders: worldfx.hlsl next to the add-on when there is one, compiled again (on a thread of its own) when
+		// The shaders: worldfx.hlsl in HiFi XI's folder when there is one, compiled again (on a thread of its own) when
 		// it changes; the one compiling
 		uint64_t shader_stamp = 0;
 		std::string shader_status = "built in";
@@ -250,14 +251,14 @@ namespace
 		uint64_t memory_checked = 0;
 		std::string memory_status;
 
-		// Characters and monsters near (from the worldfx Ashita addon): x, y, z, radius each, and when sent
+		// Characters and monsters near (from the game side): x, y, z, radius each, and when sent
 		float actors[grass::kMaxActors * 4] = {};
 		uint32_t actor_count = 0;
 		ULONGLONG actors_at = 0;
-		// Which of them are fighting (bit i: actor i; from worldfx_grass_actors2)
+		// Which of them are fighting (bit i: actor i; from set_actors)
 		uint32_t fighting = 0;
 		// The grass's wear: how much it shows (GrassWear, 0 off), whether weapon skills cut it (GrassCuts); the cuts
-		// sent lately (worldfx_grass_cut: a swath from, half-width, to; when it came), a ring, and how many came in all
+		// sent lately (add_cuts: a swath from, half-width, to; when it came), a ring, and how many came in all
 		float grass_wear = 1.0f;
 		bool grass_cuts = true;
 		struct cut_sent
@@ -288,11 +289,11 @@ namespace
 		ripple ripples[grass::kMaxRipples] = {};
 		uint32_t ripple_next = 0;
 		float ripple_upload[grass::kMaxRipples * 8] = {};
-		uint32_t ripples_made = 0; // (since the add-on loaded: the panel shows it)
+		uint32_t ripples_made = 0; // (since HiFi XI loaded: the panel shows it)
 
 		// Lamps: the zone's (worldfx-lamps\<zone>.bin, tools/bake_lamps.py: where each is, its colour, how far its
-		// light reaches and how bright, by id), and the lights lit in the game's global light table as the worldfx
-		// Ashita addon last sent them (by id: which lamps are on, how bright, where they are now). Each frame the
+		// light reaches and how bright, by id), and the lights lit in the game's global light table as the game
+		// side last sent them (by id: which lamps are on, how bright, where they are now). Each frame the
 		// nearest lit ones in view go to the renderer (pick_lamps). Settings: how strong the glow is (0 off), how
 		// far it reaches (times the lamp's own range), how much of it a lamp's shadow takes, and whether lit lights
 		// the bake doesn't know count too.
@@ -303,7 +304,6 @@ namespace
 		struct live_light { uint32_t id; float r, g, b, x, y, z, range, brightness; };
 		std::vector<live_light> live_lights;
 		ULONGLONG live_at = 0;
-		uint32_t live_sends = 0;
 		float lamp_glow = 0.5f, lamp_reach = 1.5f, lamp_shadows = 0.5f;
 		bool lamps_unbaked = true;
 		float lamp_upload[grass::kMaxLamps * 8] = {};
@@ -311,25 +311,23 @@ namespace
 		// lights left out for reaching too far, and how many went to the renderer)
 		uint32_t lamps_lit = 0, lamps_unbaked_used = 0, lamps_area = 0, lamps_picked = 0;
 
-		// Glows: lights for glowing things the game draws but lights nothing with, as the worldfx Ashita addon (0.10)
-		// last sent them (worldfx_glows): glowing fixtures (kind 2: Home Point crystals, Survival Guides, waypoints...,
+		// Glows: lights for glowing things the game draws but lights nothing with, as the game side
+		// last sent them (set_glows): glowing fixtures (kind 2: Home Point crystals, Survival Guides, waypoints...,
 		// found by name, each its kind's colour, pulsing) and glowing effects (kind 3: the additive effect elements alive,
 		// a light for what made them; client-notes "Effects that light"). They join the lamps in pick_lamps. Settings:
 		// how strongly each kind glows (0 off). An effect's glow by a lit lamp is that lamp's own flame: left out.
 		struct glow_light { uint32_t id, kind; float r, g, b, x, y, z, range, brightness; };
 		std::vector<glow_light> glows;
 		ULONGLONG glows_at = 0;
-		uint32_t glow_sends = 0;
 		float fixture_glow = 1.0f, effect_glow = 0.6f;
 		// (the last frame's: glows that went to the renderer, effects' left out by a lamp)
 		uint32_t glows_used = 0, glows_by_lamps = 0;
 
-		// The game's weather, as the worldfx Ashita addon (0.7) last sent it (worldfx_weather: client-notes "Weather
+		// The game's weather, as the game side last sent it (set_weather: client-notes "Weather
 		// and sky"), and when. Settings: its fog over the grass, the fireflies and the water (and under what the
 		// shading pass darkens), and the sun's and moon's shadows faded by it.
 		grass::weather weather;
 		ULONGLONG weather_at = 0;
-		uint32_t weather_sends = 0;
 		// (debug: World FX's own weather forced to another, worldfx::force_weather. weather_real is the weather as sent;
 		// weather is it with the forced one over it (weather_forced_over). name 0: none forced; from: the weather it fades
 		// from (0: no fade left). Not saved: none at every start. A manual flash of lightning until flash_until.)
@@ -341,7 +339,7 @@ namespace
 		} forced;
 		ULONGLONG flash_until = 0;
 		bool flash_bolt = false;
-		// The game's Vana'diel clock (Earth seconds; worldfx_moon, from HiFi XI's game side each frame) and when it came:
+		// The game's Vana'diel clock (Earth seconds; set_moon_clock, from HiFi XI's game side each frame) and when it came:
 		// the moon's phase (moon_phase); without it, the same clock from the PC's (moon_clock 0 or old)
 		uint32_t moon_clock = 0;
 		ULONGLONG moon_clock_at = 0;
@@ -349,7 +347,7 @@ namespace
 		// (what was last logged: the weather shown, whether its record was read, the zone)
 		uint64_t weather_logged = ~0ull;
 		bool weather_fog = true, weather_shadows = true;
-		// Each zone's clear sky through the day (worldfx-clearsky.txt next to the add-on, tools/bake_clear_sky.py), read
+		// Each zone's clear sky through the day (worldfx-clearsky.txt in HiFi XI's folder, tools/bake_clear_sky.py), read
 		// once: the sun's shadows the weather leaves are the game's light now against it (weather_sunlight). The clear
 		// sky's light for this zone and hour, and the share last worked out (kept while the record isn't read: the first
 		// frames in a zone, before its weather has a record)
@@ -377,19 +375,19 @@ namespace
 		ULONGLONG snow_at = 0;
 		bool snow_weather_known = false;
 		ULONGLONG zone_entered_at = 0;
-		// Rain of the add-on's own, in rain, squalls and thunder: on or off, how hard at most (times the weather's own:
+		// Rain of World FX's own, in rain, squalls and thunder: on or off, how hard at most (times the weather's own:
 		// rain 0.55, squalls 0.8, thunder 1), how many splashes and how strong the rings on the water; the zone's rain
 		// map (worldfx-rain\<zone>.bin, tools/bake_rain.py: where drops stop); how hard it rains now (for the panel)
 		bool rain_on = true;
 		float rain_amount = 1.0f, rain_splashes = 1.0f, rain_rings = 1.0f;
 		std::string rain_status = "-";
 		float raining = 0.0f;
-		// Snow of the add-on's own, in snow and blizzards (ending on the same map): on or off, how hard at most (times
+		// Snow of World FX's own, in snow and blizzards (ending on the same map): on or off, how hard at most (times
 		// the weather's own: snow 0.6, blizzards 1); how hard it snows now (for the panel)
 		bool snow_on = true;
 		float snow_amount = 1.0f;
 		float snowing = 0.0f;
-		// A sky of the add-on's own (client-notes "Sky": the weather record's gradient, which the game draws as a dome of
+		// A sky of World FX's own (client-notes "Sky": the weather record's gradient, which the game draws as a dome of
 		// strips): on or off (off until Alex has seen it), how strong its sun and moon and how bright its stars (0 none);
 		// how high the sun is by the hour (its sine: night below 0) and whether the game's light is above the horizon
 		// (place_sun), for them
@@ -424,7 +422,7 @@ namespace
 		bool wx_on = false; // (all of the weather its own at the last drawing)
 		// Lightning (thunder, thunderstorms): when the next flash comes (0: none waited for: no thunder), when the last began,
 		// its two or three pulses (seconds after its start, how bright), whether it brings a bolt and where (bearing, how high
-		// it starts, its shape), how many came since the add-on loaded; a random number's state
+		// it starts, its shape), how many came since HiFi XI loaded; a random number's state
 		struct lightning
 		{
 			ULONGLONG next = 0, start = 0;
@@ -458,44 +456,20 @@ namespace
 	};
 	addon_state g;
 
-	// The host (worldfx::port): its log, its settings, where the files are, which resource a view is of
-	worldfx::port host;
-
+	// HiFi XI's log and settings file
 	void log_message(int level, const char *text)
 	{
-		if (host.log != nullptr)
-			host.log(level, text);
+		hifi::backend::log(level, text);
 	}
-
-	void config_value(const char *key, bool &value)
+	template <typename T>
+	void config_value(const char *key, T &value)
 	{
-		if (host.get_bool != nullptr)
-			host.get_bool(key, value);
+		hifi::backend::read_setting(key, value);
 	}
-	void config_value(const char *key, float &value)
+	template <typename T>
+	void set_config(const char *key, T value)
 	{
-		if (host.get_float != nullptr)
-			host.get_float(key, value);
-	}
-	void config_value(const char *key, int &value)
-	{
-		if (host.get_int != nullptr)
-			host.get_int(key, value);
-	}
-	void set_config(const char *key, bool value)
-	{
-		if (host.set_bool != nullptr)
-			host.set_bool(key, value);
-	}
-	void set_config(const char *key, float value)
-	{
-		if (host.set_float != nullptr)
-			host.set_float(key, value);
-	}
-	void set_config(const char *key, int value)
-	{
-		if (host.set_int != nullptr)
-			host.set_int(key, value);
+		hifi::backend::write_setting(key, value);
 	}
 
 	// Game memory
@@ -593,12 +567,6 @@ namespace
 	}
 
 	// Zone and blades (with the mutex held)
-
-	// The host's folder (worldfx::port::folder: the add-on's, the game's bootloader folder)
-	std::wstring addon_folder()
-	{
-		return host.folder;
-	}
 
 	// The water map's key for the 2-yalm square holding x, z
 	uint64_t water_key(float x, float z)
@@ -710,7 +678,7 @@ namespace
 		g.zone_known = known;
 		g.zone = zone;
 		g.zone_sunlit = true;
-		if (FILE *f = nullptr; _wfopen_s(&f, (addon_folder() + L"worldfx-sunlit.txt").c_str(), L"r") == 0 && f != nullptr)
+		if (FILE *f = nullptr; _wfopen_s(&f, (hifi::backend::folder() + L"worldfx-sunlit.txt").c_str(), L"r") == 0 && f != nullptr)
 		{
 			g.zone_sunlit = false;
 			char line[128];
@@ -724,7 +692,7 @@ namespace
 		{
 			g.clear_skies_read = true;
 			std::string why;
-			if (grass::read_clear_sky_file((addon_folder() + L"worldfx-clearsky.txt").c_str(), g.clear_skies, why))
+			if (grass::read_clear_sky_file((hifi::backend::folder() + L"worldfx-clearsky.txt").c_str(), g.clear_skies, why))
 			{
 				size_t count = 0;
 				for (const grass::clear_sky &c : g.clear_skies)
@@ -768,7 +736,7 @@ namespace
 		std::snprintf(name, sizeof(name), "%u.bin", zone);
 		// The zone's wet mask (tools/bake_wet.py): where its ground is path or stone
 		{
-			const std::wstring wet_path = addon_folder() + L"worldfx-wet\\" + std::wstring(name, name + std::strlen(name));
+			const std::wstring wet_path = hifi::backend::folder() + L"worldfx-wet\\" + std::wstring(name, name + std::strlen(name));
 			grass::wet_file mask;
 			std::string why;
 			char wet_status[128];
@@ -780,7 +748,7 @@ namespace
 		}
 		// The zone's rain map (tools/bake_rain.py): where drops and flakes stop
 		{
-			const std::wstring rain_path = addon_folder() + L"worldfx-rain\\" + std::wstring(name, name + std::strlen(name));
+			const std::wstring rain_path = hifi::backend::folder() + L"worldfx-rain\\" + std::wstring(name, name + std::strlen(name));
 			grass::rain_file map;
 			std::string why;
 			char rain_status[160];
@@ -801,7 +769,7 @@ namespace
 		// but for the far end of the lamp's distance window. An LMP1 file (from before the hour) is read with its
 		// brightness unknown (0: a lamp's glow as bright as the game's light now, as then) until it's made again
 		{
-			const std::wstring lamp_path = addon_folder() + L"worldfx-lamps\\" + std::wstring(name, name + std::strlen(name));
+			const std::wstring lamp_path = hifi::backend::folder() + L"worldfx-lamps\\" + std::wstring(name, name + std::strlen(name));
 			grass::blade_file file;
 			std::string why, why_older;
 			char lamps_status[128];
@@ -831,7 +799,7 @@ namespace
 		}
 		// The zone's water (tools/bake_water.py)
 		{
-			const std::wstring water_path = addon_folder() + L"worldfx-water\\" + std::wstring(name, name + std::strlen(name));
+			const std::wstring water_path = hifi::backend::folder() + L"worldfx-water\\" + std::wstring(name, name + std::strlen(name));
 			grass::blade_file water;
 			std::string why;
 			char water_status[128];
@@ -850,7 +818,7 @@ namespace
 		// The zone's sea: the game's own sea sheets past its water (HiFi XI's bake 'sea', worldfx-sea\<zone>.bin; a zone the
 		// bake keeps none for has a .none file: as none), drawn as the water where the baked water isn't, out to the fog
 		{
-			const std::wstring sea_path = addon_folder() + L"worldfx-sea\\" + std::wstring(name, name + std::strlen(name));
+			const std::wstring sea_path = hifi::backend::folder() + L"worldfx-sea\\" + std::wstring(name, name + std::strlen(name));
 			grass::blade_file sea;
 			uint32_t sheets = 0;
 			std::string why;
@@ -865,7 +833,7 @@ namespace
 		// meshes, worldfx-shadow\<zone>.bin, SHD2, aren't read any more: a folder of them left behind is ignored.)
 		g.shadow_status = g.zone_bounds != nullptr && g.zone_draw != nullptr ? "zone " + std::to_string(zone) + ": the host's own zone casts the shadows" :
 			"zone " + std::to_string(zone) + ": no zone to cast them (contact shadows only)";
-		const std::wstring path = addon_folder() + L"worldfx-grass\\" + std::wstring(name, name + std::strlen(name));
+		const std::wstring path = hifi::backend::folder() + L"worldfx-grass\\" + std::wstring(name, name + std::strlen(name));
 		grass::blade_file file;
 		std::string error;
 		char status[160];
@@ -881,7 +849,7 @@ namespace
 	}
 
 	// The compiled shaders kept between runs (grass::compile_shaders): the built-in ones and worldfx.hlsl's
-	std::wstring shader_cache_folder() { return addon_folder() + L"worldfx-shader-cache"; }
+	std::wstring shader_cache_folder() { return hifi::backend::folder() + L"worldfx-shader-cache"; }
 
 	std::string clock_now()
 	{
@@ -935,7 +903,7 @@ namespace
 		return true;
 	}
 
-	// Shaders from worldfx.hlsl next to the add-on, compiled again whenever the file changes (its time or size): edits
+	// Shaders from worldfx.hlsl in HiFi XI's folder, compiled again whenever the file changes (its time or size): edits
 	// show while the game runs. The shaders in use stay while it compiles, on a thread of its own (one at a time: a
 	// change meanwhile is seen once it's done); then it's swapped in on a frame. The same source as the shaders in use
 	// (the installed worldfx.hlsl is the built-in one) isn't compiled again, and one compiled before comes from the
@@ -990,7 +958,7 @@ namespace
 		}
 		if (g.renderer == nullptr || !g.renderer->has_shaders())
 			return; // (the built-in ones first)
-		const std::wstring path = addon_folder() + L"worldfx.hlsl";
+		const std::wstring path = hifi::backend::folder() + L"worldfx.hlsl";
 		WIN32_FILE_ATTRIBUTE_DATA a = {};
 		if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &a))
 			return; // (none: the built-in ones, or the last loaded)
@@ -1042,31 +1010,31 @@ namespace
 		log_message(0, text);
 	}
 
-	// Lit lights from the game's light table are this fresh at most (ms): older, the worldfx Ashita addon is gone,
+	// Lit lights from the game's light table are this fresh at most (ms): older, the game side has stopped sending them,
 	// and whether a lamp is on isn't known (none are drawn)
 	constexpr ULONGLONG kLiveLightsMs = 1000;
 
-	// Whether the game's lit lights are known (the Ashita addon has sent some lately)
+	// Whether the game's lit lights are known (the game side has sent some lately)
 	bool lights_fresh()
 	{
 		return !g.live_lights.empty() && GetTickCount64() - g.live_at < kLiveLightsMs;
 	}
 
-	// Whether some glow may be on now (a kind of them on, and the Ashita addon has sent some lately: as fresh as the
+	// Whether some glow may be on now (a kind of them on, and the game side has sent some lately: as fresh as the
 	// lit lights must be)
 	bool glows_on()
 	{
 		return (g.fixture_glow > 0.0f || g.effect_glow > 0.0f) && !g.glows.empty() && GetTickCount64() - g.glows_at < kLiveLightsMs;
 	}
 
-	// Whether some lamp (or glow) may be lit now (the glow on, and the Ashita addon has sent lit lights lately)
+	// Whether some lamp (or glow) may be lit now (the glow on, and the game side has sent lit lights lately)
 	bool lamps_on()
 	{
 		return (g.lamp_glow > 0.0f && lights_fresh()) || glows_on();
 	}
 
-	// The weather from the Ashita addon is this fresh at most (ms): older, it's gone (or an older one that doesn't send
-	// it), and everything is drawn as it was without the weather: no fog on the grass, the shadows at the setting
+	// The weather from the game side is this fresh at most (ms): older, it's stopped,
+	// and everything is drawn as it was without the weather: no fog on the grass, the shadows at the setting
 	constexpr ULONGLONG kWeatherMs = 1000;
 	// Wet ground dries over this long after the rain stops (seconds), and gets wet over this long once it starts
 	constexpr float kDryingSeconds = 90.0f;
@@ -1180,14 +1148,14 @@ namespace
 		return s + part;
 	}
 
-	// The add-on's own sky in a line, for the panel and the crash report (mutex held)
+	// World FX's own sky in a line, for the panel and the crash report (mutex held)
 	std::string sky_text()
 	{
 		if (!g.sky_on)
 			return "off";
 		const grass::weather &w = g.weather;
 		if (!weather_fresh())
-			return "on; the weather isn't known (the worldfx Ashita addon sends it)";
+			return "on; the weather isn't known (HiFi XI's game side sends it)";
 		if (!w.record)
 			return "on; the zone's weather record not read yet";
 		if (!w.sky_known)
@@ -1212,7 +1180,7 @@ namespace
 	};
 	moon_phase moon_now();
 
-	// Whether World FX draws all of the zone's weather of its own now (worldfx_weather_drawn's kWeatherFxAll: HiFi XI's game
+	// Whether World FX draws all of the zone's weather of its own now (weather_drawn's kWeatherFxAll: HiFi XI's game
 	// side then leaves all of the game's weather out, its sky layers too): it draws into the game's world, its WeatherOwn
 	// and its sky are on, and the zone has open sky; the weather has been sent lately (kWeatherAllMs: none for longer,
 	// nothing of World FX's would stand in for the game's; a moment without it, zoning, doesn't bring the game's back for a
@@ -1448,7 +1416,7 @@ namespace
 			g.wetness = std::max(rain, g.wetness - dt / kDryingSeconds);
 		g.wet_weather_known = fresh || (g.wet_weather_known && !lost);
 		g.look.wet = g.zone_sunlit ? g.wet_ground * g.wetness : 0.0f; // (only under open sky, as the sun's shadows)
-		// The add-on's rain: as hard as the weather's (blended across a change, as the game blends its lights), slanted
+		// World FX's rain: as hard as the weather's (blended across a change, as the game blends its lights), slanted
 		// by its wind, which blows the way the game's own clouds drifted in that zone and weather (grass::wind_bearing; the
 		// clouds, grass, streaks and leaves of its own go the same way); the light the drops catch, the overcast sky's
 		// (the game's fog colour), a little brighter. Only in zones with a rain map (with rain of their own: where the game
@@ -1464,7 +1432,7 @@ namespace
 		g.look.rain_rings = g.rain_rings;
 		for (int i = 0; i < 3; ++i)
 			g.look.rain_light[i] = std::clamp((g.look.haze ? g.look.haze_color[i] : g.look.sky[i]) * 1.25f + 0.05f, 0.0f, 1.5f);
-		// The add-on's snow: as hard as the weather's, blended the same way, slanted by the same wind (blizzards blow it
+		// World FX's snow: as hard as the weather's, blended the same way, slanted by the same wind (blizzards blow it
 		// hard across); its flakes white in the same overcast light, brighter than the drops
 		const float snowfall = fresh && g.snow_on ? grass::weather_snowfall(w) : 0.0f;
 		g.snowing = snowfall;
@@ -1531,7 +1499,7 @@ namespace
 				reach = w.draw_distance;
 			g.look.sea_distance = std::clamp(reach, g.look.water_distance, 8000.0f);
 		}
-		// The add-on's own sky: from the record the zone is lit by now (its sky part: the gradient the game draws its dome
+		// World FX's own sky: from the record the zone is lit by now (its sky part: the gradient the game draws its dome
 		// from, which the shading pass repaints smooth), only where the game draws a dome (segments > 2: none in dungeons
 		// and interiors). Its sun by day toward the game's light (cut by the horizon in the shader), the moon by night once
 		// the sun is well down (the game's light is the moon then; through twilight it swings from one to the other: no
@@ -1792,7 +1760,7 @@ namespace
 	// 1009810800), as the server counts it (LSB common/vanadiel_clock.h)
 	double vanadiel_hour()
 	{
-		if (g.test_hour >= 0.0f) // (TestVanadielHour in ReShade.ini: the end-to-end test's fixed hour)
+		if (g.test_hour >= 0.0f) // (TestVanadielHour in the settings file: the end-to-end test's fixed hour)
 			return g.test_hour;
 		FILETIME ft;
 		GetSystemTimeAsFileTime(&ft);
@@ -1940,7 +1908,7 @@ namespace
 	void frame_look(const grass::camera &cam)
 	{
 		g.look.time = static_cast<float>(GetTickCount64() % 3600000) / 1000.0f; // wraps hourly: floats stay precise
-		// (actors not sent for half a second: the Ashita addon is gone, nobody pushes)
+		// (actors not sent for half a second: the game side is gone, nobody pushes)
 		const bool fresh = GetTickCount64() - g.actors_at < 500;
 		g.look.grass = g.enabled;
 		place_sun();
@@ -2035,7 +2003,7 @@ namespace
 			g_has_drawn = true;
 		if (!g.in_game)
 		{
-			g.skip = "not in the game (login, character select, zoning; or the worldfx Ashita addon isn't loaded)";
+			g.skip = "not in the game (login, character select, zoning)";
 			return;
 		}
 		// (before the zone guard: the zone's files are read only once the renderer is ready, so it would take the blame)
@@ -2244,7 +2212,7 @@ static void log_gpu_crash(const char *line)
 
 static std::vector<std::string> gpu_time_lines(const grass::renderer &r);
 
-// For the crash report (on a thread pool thread): the add-on's state and its last drawings
+// For the crash report (on a thread pool thread): World FX's state and its last drawings
 static std::string crash_context()
 {
 	std::unique_lock<std::mutex> lock(g.mutex, std::defer_lock);
@@ -2381,11 +2349,6 @@ static void pace_present(ID3D12CommandQueue *q)
 
 namespace worldfx
 {
-	void set_port(const port &p)
-	{
-		host = p;
-	}
-
 	ID3D12Device *attached()
 	{
 		std::lock_guard<std::mutex> lock(g.mutex);
@@ -2393,7 +2356,7 @@ namespace worldfx
 	}
 
 	// Before the device is created: Direct3D's record of what the GPU did, for a report if it stops (GpuCrashReports)
-	void before_device(bool debug_layer_allowed)
+	void before_device()
 	{
 		if (g.crash_reports_tried)
 			return;
@@ -2409,10 +2372,7 @@ namespace worldfx
 		config_value("D3D12DebugLayer", debug_layer);
 		if (debug_layer)
 		{
-			if (debug_layer_allowed)
-				g.debug_layer = gpu_crash::enable_debug_layer(g.debug_layer_status);
-			else
-				g.debug_layer_status = "off (D3D12DebugLayer=1: not with this host, whose hooks need Direct3D 12's own classes)";
+			g.debug_layer = gpu_crash::enable_debug_layer(g.debug_layer_status);
 			log_message(0, ("FFXI World FX: Direct3D 12 debug layer " + g.debug_layer_status).c_str());
 		}
 	}
@@ -2548,7 +2508,7 @@ namespace worldfx
 		g.zone_tried = false;
 		g.world_rt = nullptr;
 		g.world_ds = nullptr;
-		gpu_crash::watch(device, addon_folder() + L"worldfx-gpu-crash.txt", log_gpu_crash, crash_context);
+		gpu_crash::watch(device, hifi::backend::folder() + L"worldfx-gpu-crash.txt", log_gpu_crash, crash_context);
 		log_message(0, ("FFXI World FX: the GPU: " + gpu_crash::gpu_name(device) + "; video memory: " + gpu_crash::gpu_memory(device)).c_str());
 		log_message(0, ("FFXI World FX: the GPU supports " + gpu_crash::gpu_features(device)).c_str());
 		g.memory_status.clear();
@@ -2761,7 +2721,7 @@ namespace worldfx
 			else
 				g.renderer->release_old();
 			if (g.debug_layer)
-				gpu_crash::write_debug_messages(g.dev, addon_folder() + L"worldfx-d3d12-debug.txt");
+				gpu_crash::write_debug_messages(g.dev, hifi::backend::folder() + L"worldfx-d3d12-debug.txt");
 			// (the zone at every present, after end_frame read "in game": the frame after a character comes in never draws
 			// the last zone's grass, water or sea; the GPU hung on that in Windurst, 2026-11-02)
 			check_zone();
@@ -2784,7 +2744,7 @@ namespace worldfx
 	}
 
 	// ---- Weather debug: World FX's own weather forced (only its own drawing; nothing of the game's, the server's or
-	// its packets). The game's weather is left out as before (worldfx_weather_drawn follows the weather drawn).
+	// its packets). The game's weather is left out as before (weather_drawn follows the weather drawn).
 	namespace
 	{
 		const weather_choice kWeatherChoices[] = {
@@ -2894,7 +2854,10 @@ namespace worldfx
 	}
 }
 
-static void take_actors(const float *xyzr, const uint32_t *flags, uint32_t count)
+// From the game side, every frame: the characters and monsters near, xyzr[i * 4 ..] = x, y, z (their feet, the game's
+// world: y is height, down is positive) and the radius they push grass within; with a word for each, bit 0 set while
+// they're fighting (the game's engaged status), which wears the grass under them down faster and wider
+void worldfx::set_actors(const float *xyzr, const uint32_t *flags, uint32_t count)
 {
 	std::lock_guard<std::mutex> lock(g.mutex);
 	count = xyzr != nullptr ? std::min<uint32_t>(count, grass::kMaxActors) : 0;
@@ -2915,17 +2878,10 @@ static void take_actors(const float *xyzr, const uint32_t *flags, uint32_t count
 	make_ripples(g.actors_at);
 }
 
-// From the worldfx Ashita addon, every frame: the characters and monsters near, xyzr[i * 4 ..] = x, y, z
-// (their feet, the game's world: y is height, down is positive) and the radius they push grass within
-extern "C" __declspec(dllexport) void __cdecl worldfx_grass_actors(const float *xyzr, uint32_t count)
-{
-	take_actors(xyzr, nullptr, count);
-}
-
 // From HiFi XI's game side (src/game/feed.cpp), every frame on the game's thread: the zone (0: none known; a Mog House
 // 1000 + its room) and whether a character is in (1: logged in, not zoning). The zone's files are read at the next
 // present; nothing is drawn till then.
-extern "C" __declspec(dllexport) void __cdecl worldfx_zone(uint32_t zone, uint32_t in_game)
+void worldfx::set_zone(uint32_t zone, uint32_t in_game)
 {
 	g_told_zone.store(zone, std::memory_order_release);
 	g_told_in.store(in_game != 0 ? 1u : 0u, std::memory_order_release);
@@ -2934,7 +2890,7 @@ extern "C" __declspec(dllexport) void __cdecl worldfx_zone(uint32_t zone, uint32
 // For HiFi XI's game side: whether World FX draws into the game's world (it has found it since the game's device was
 // attached): 1 or 0. Its game side replaces nothing of the game's without it (another output: DXVK, dgVoodoo's
 // Direct3D 11; or started late, the world never found).
-extern "C" __declspec(dllexport) uint32_t __cdecl worldfx_drawing()
+uint32_t worldfx::drawing()
 {
 	return g_has_drawn ? 1u : 0u;
 }
@@ -2942,7 +2898,7 @@ extern "C" __declspec(dllexport) uint32_t __cdecl worldfx_drawing()
 // For HiFi XI's game side: whether World FX is casting characters' and monsters' shadows now (it's drawing, they cast,
 // and the sun's or moon's shadows are on here, under open sky), so the game's own can be left out while they are:
 // 1 or 0. Twilight, the weather fading the shadows: on from a share of 0.05, off again under 0.02 (no flicker).
-extern "C" __declspec(dllexport) uint32_t __cdecl worldfx_casts_characters()
+uint32_t worldfx::casts_characters()
 {
 	static bool casting = false;
 	std::lock_guard<std::mutex> lock(g.mutex);
@@ -2951,17 +2907,10 @@ extern "C" __declspec(dllexport) uint32_t __cdecl worldfx_casts_characters()
 	return casting ? 1u : 0u;
 }
 
-// The same with a word for each (addon 0.14 on): bit 0 set while they're fighting (the game's engaged status), which
-// wears the grass under them down faster and wider
-extern "C" __declspec(dllexport) void __cdecl worldfx_grass_actors2(const float *xyzr, const uint32_t *flags, uint32_t count)
-{
-	take_actors(xyzr, flags, count);
-}
-
-// From the worldfx Ashita addon when a weapon skill is used near: where it cuts the grass, 7 floats a swath: from x, y,
+// From the game side when a weapon skill is used near: where it cuts the grass, 7 floats a swath: from x, y,
 // z (the game's world, as the actors'), its half-width (yalms), to x, y, z. Kept for grass::kCutKeep seconds, the
 // grass::kMaxCuts newest
-extern "C" __declspec(dllexport) void __cdecl worldfx_grass_cut(const float *swaths, uint32_t count)
+void worldfx::add_cuts(const float *swaths, uint32_t count)
 {
 	std::lock_guard<std::mutex> lock(g.mutex);
 	const ULONGLONG now = GetTickCount64();
@@ -2981,12 +2930,12 @@ extern "C" __declspec(dllexport) void __cdecl worldfx_grass_cut(const float *swa
 	}
 }
 
-// From the worldfx Ashita addon every few frames: the lights lit in the game's global light table now (client-notes
+// From the game side every few frames: the lights lit in the game's global light table now (client-notes
 // "Zone lamps": its entries' D3DLIGHT8), 10 words each, as the game keeps them: the light's id (its 4 characters),
 // its type (1 a point light), its colour (r, g, b), where it is (x, y, z: the game's world, y down), how far it
 // reaches and its brightness, the last eight floats as their bits (read as words: never as floats in Lua). Only
 // point lights with sane numbers and some brightness are kept; a lamp not sent is off.
-extern "C" __declspec(dllexport) void __cdecl worldfx_lamps(const uint32_t *words, uint32_t count)
+void worldfx::set_lamps(const uint32_t *words, uint32_t count)
 {
 	std::lock_guard<std::mutex> lock(g.mutex);
 	count = words != nullptr ? std::min<uint32_t>(count, 256) : 0;
@@ -3004,27 +2953,14 @@ extern "C" __declspec(dllexport) void __cdecl worldfx_lamps(const uint32_t *word
 		g.live_lights.push_back({ w[0], f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7] });
 	}
 	g.live_at = GetTickCount64();
-	g.live_sends++;
 }
 
-// The lamps, for tests: out[0] the zone's baked lamps, [1] of them lit now, [2] lit lights not in the bake used,
-// [3] lit lights left out as a whole area's light (too far reaching), [4] lamps whose glow the last drawing added
-extern "C" __declspec(dllexport) void __cdecl worldfx_lamp_stats(uint32_t out[5])
-{
-	std::lock_guard<std::mutex> lock(g.mutex);
-	out[0] = static_cast<uint32_t>(g.lamps.size());
-	out[1] = g.lamps_lit;
-	out[2] = g.lamps_unbaked_used;
-	out[3] = g.lamps_area;
-	out[4] = g.last.lamps;
-}
-
-// From the worldfx Ashita addon (0.10) every few frames: lights for glowing things the game lights nothing with, 10
-// words each as worldfx_lamps takes them: an id (the addon's own), the kind (2 a glowing fixture, 3 a glowing effect),
+// From the game side every few frames: lights for glowing things the game lights nothing with, 10
+// words each as set_lamps takes them: an id (the game side's own), the kind (2 a glowing fixture, 3 a glowing effect),
 // its colour (r, g, b), where it is (x, y, z: the game's world, y down), how far it reaches and how bright (as a
 // lamp's: mostly 2 to 20), the last eight floats as their bits. Only sane ones are kept, at most 64; a glow not sent
 // is gone.
-extern "C" __declspec(dllexport) void __cdecl worldfx_glows(const uint32_t *words, uint32_t count)
+void worldfx::set_glows(const uint32_t *words, uint32_t count)
 {
 	std::lock_guard<std::mutex> lock(g.mutex);
 	count = words != nullptr ? std::min<uint32_t>(count, 64) : 0;
@@ -3042,12 +2978,11 @@ extern "C" __declspec(dllexport) void __cdecl worldfx_glows(const uint32_t *word
 		g.glows.push_back({ w[0], w[1], f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7] });
 	}
 	g.glows_at = GetTickCount64();
-	g.glow_sends++;
 }
 
 // The glows, for tests: out[0] glows held (the last sent), [1] of them fixtures, [2] glows that went to the renderer
 // last frame, [3] effects' glows left out last frame by a lit lamp, [4] lights (lamps and glows) the last drawing added
-extern "C" __declspec(dllexport) void __cdecl worldfx_glow_stats(uint32_t out[5])
+void worldfx::glow_stats(uint32_t out[5])
 {
 	std::lock_guard<std::mutex> lock(g.mutex);
 	out[0] = static_cast<uint32_t>(g.glows.size());
@@ -3057,85 +2992,28 @@ extern "C" __declspec(dllexport) void __cdecl worldfx_glow_stats(uint32_t out[5]
 	out[4] = g.last.lamps;
 }
 
-// From the worldfx Ashita addon (0.7) every other frame: the game's weather, grass::kWeatherWords words as
+// From the game side every other frame: the game's weather, grass::kWeatherWords words as
 // grass_render.hpp has them (the weather shown and the one it's changing from, the fog the world is drawn with this
 // frame, the record the zone is lit by), as the game keeps them: floats as their bits (read as words: never as floats
 // in Lua). What doesn't make sense is left out (decode_weather).
-extern "C" __declspec(dllexport) void __cdecl worldfx_weather(const uint32_t *words, uint32_t count)
+void worldfx::set_weather(const uint32_t *words, uint32_t count)
 {
 	std::lock_guard<std::mutex> lock(g.mutex);
 	grass::decode_weather(words, words != nullptr ? std::min(count, grass::kWeatherWords) : 0, g.weather_real);
 	g.weather = weather_forced_over(g.weather_real); // (debug: a forced weather over it, worldfx::force_weather)
 	g.weather_at = GetTickCount64();
-	g.weather_sends++;
 }
 
 // From HiFi XI's game side each frame: the game's Vana'diel clock (Earth seconds since 2002-01-01 JST, as FFXiMain
 // 1039E0 works it out), for the moon's phase (moon_now)
-extern "C" __declspec(dllexport) void __cdecl worldfx_moon(uint32_t clock)
+void worldfx::set_moon_clock(uint32_t clock)
 {
 	std::lock_guard<std::mutex> lock(g.mutex);
 	g.moon_clock = clock;
 	g.moon_clock_at = GetTickCount64();
 }
 
-// The weather as the last drawing used it, for tests: out[0] the game's fog on (1, else 0), [1..3] its colour, [4]
-// where it starts, [5] where it ends, [6] the share of the sun's shadows the weather leaves (floats as their bits),
-// [7] the weather's id, [8] its name (4 characters), [9] how many times the Ashita addon has sent it, [10] the wet
-// look drawn (1, else 0), [11] how wet the ground is (float bits)
-extern "C" __declspec(dllexport) void __cdecl worldfx_weather_stats(uint32_t out[12])
-{
-	std::lock_guard<std::mutex> lock(g.mutex);
-	const float f[6] = { g.look.haze_color[0], g.look.haze_color[1], g.look.haze_color[2], g.look.haze_start, g.look.haze_end, g.look.weather_sun };
-	out[0] = g.look.haze ? 1u : 0u;
-	std::memcpy(out + 1, f, sizeof(f));
-	out[7] = g.weather.id;
-	out[8] = g.weather.name;
-	out[9] = g.weather_sends;
-	out[10] = g.last.wet ? 1u : 0u;
-	std::memcpy(out + 11, &g.wetness, 4);
-}
-
-// The rain as the last drawing had it, for tests: out[0] its drops' places drawn (instances), [1] splash places, [2]
-// how hard it rained (float bits: the look's), [3] the zone of the rain map loaded (0 none), [4] the map's window
-// written again in that drawing (1, else 0), [5] how wet the ground is (float bits)
-extern "C" __declspec(dllexport) void __cdecl worldfx_rain_stats(uint32_t out[6])
-{
-	std::lock_guard<std::mutex> lock(g.mutex);
-	out[0] = g.last.rain_drops;
-	out[1] = g.last.splashes;
-	std::memcpy(out + 2, &g.look.rain, 4);
-	out[3] = g.renderer != nullptr && g.renderer->rain_loaded() ? g.renderer->rain_zone() : 0u;
-	out[4] = g.last.rain_map_moved ? 1u : 0u;
-	std::memcpy(out + 5, &g.wetness, 4);
-}
-
-// The snow as the last drawing had it, for tests: out[0] its flakes' places drawn (instances), [1] how hard it snowed
-// (float bits: the look's), [2] how far the wind slants it (yalms across for each yalm fallen, float bits), [3] how
-// far its flakes sway (yalms, float bits)
-extern "C" __declspec(dllexport) void __cdecl worldfx_snow_stats(uint32_t out[4])
-{
-	std::lock_guard<std::mutex> lock(g.mutex);
-	out[0] = g.last.snow_flakes;
-	std::memcpy(out + 1, &g.look.snow, 4);
-	const float slant = std::sqrt(g.look.rain_slant[0] * g.look.rain_slant[0] + g.look.rain_slant[1] * g.look.rain_slant[1]);
-	std::memcpy(out + 2, &slant, 4);
-	std::memcpy(out + 3, &g.look.snow_sway, 4);
-}
-
-// The add-on's own sky as the last drawing had it, for tests: out[0] repainted in the shading pass (1, else 0), [1] the
-// dome's segments it was drawn for (0 none), [2] the sun's (or moon's) strength, [3] the stars' (float bits), [4] 1 the moon
-extern "C" __declspec(dllexport) void __cdecl worldfx_sky_stats(uint32_t out[5])
-{
-	std::lock_guard<std::mutex> lock(g.mutex);
-	out[0] = g.last.sky ? 1u : 0u;
-	out[1] = g.look.dome.on ? g.look.dome.segments : 0u;
-	std::memcpy(out + 2, &g.look.dome.sun, 4);
-	std::memcpy(out + 3, &g.look.dome.stars, 4);
-	out[4] = g.look.dome.moon > 0.5f ? 1u : 0u;
-}
-
-// For HiFi XI's game side (src/game/game.hpp's worldfx_weather_drawn, whose kWeatherFx* bits these are, the same values):
+// For HiFi XI's game side (the bits are src/game/game.hpp's kWeatherFx*, the same values):
 // what of the weather World FX draws of its own now, so the game's own can be left out (gamerain).
 //   - kWeatherFxAll while World FX draws all of the zone's weather (weather_all: drawing, WeatherOwn and its sky on, the
 //     zone under open sky, the weather sent lately with a dome to repaint): the game's weather elements are all left out
@@ -3187,71 +3065,15 @@ namespace
 	}
 }
 
-extern "C" __declspec(dllexport) uint32_t __cdecl worldfx_weather_drawn()
+uint32_t worldfx::weather_drawn()
 {
 	std::lock_guard<std::mutex> lock(g.mutex);
 	return weather_bits();
 }
 
-// The weather of its own as the last drawing had it (look::wx), for tests: out[0] all of the zone's weather World FX's own
-// then (1, else 0), [1] the clouds' cover, [2] the lightning's flash, [3] its bolt, [4] the dust, [5] the wind, [6] the
-// heat, [7] the aurora, [8] gloom's fog banks, [9] the stars' boost (float bits: the look's, settings in them), [10] the
-// flashes since the add-on loaded, [11] ms until the next one comes (UINT32_MAX: none waited for), [12] what the last
-// drawing drew of it (1 its parameters went to the passes, 2 the air pass ran, 4 heat shimmer, 8 leaves, 16 the clouds'
-// own pass, 32 with the frame before's picture of them carried over), [13] the ground
-// under the camera (the game's y, float bits), [14] the streaks, [15] the leaves (float bits)
-extern "C" __declspec(dllexport) void __cdecl worldfx_weather_fx_stats(uint32_t out[16])
-{
-	std::lock_guard<std::mutex> lock(g.mutex);
-	const grass::look::weather_fx &x = g.look.wx;
-	out[0] = g.wx_on ? 1u : 0u;
-	const float f[9] = { x.cloud_cover, x.flash, x.bolt, x.dust, x.wind_strength, x.heat, x.aurora, x.gloom, x.star_boost };
-	std::memcpy(out + 1, f, sizeof(f));
-	out[10] = g.flashes.count;
-	const ULONGLONG now = GetTickCount64();
-	out[11] = g.flashes.next == 0 ? UINT32_MAX : g.flashes.next > now ? uint32_t(std::min<ULONGLONG>(g.flashes.next - now, UINT32_MAX - 1)) : 0u;
-	out[12] = (g.last.weather ? 1u : 0u) | (g.last.air ? 2u : 0u) | (g.last.shimmer ? 4u : 0u) | (g.last.leaves != 0 ? 8u : 0u) |
-		(g.last.clouds ? 16u : 0u) | (g.last.clouds_carried ? 32u : 0u);
-	std::memcpy(out + 13, &x.ground_y, 4);
-	std::memcpy(out + 14, &x.streaks, 4);
-	std::memcpy(out + 15, &x.leaves, 4);
-}
-
-// A setting changed as a host's panel or menu changes it (a flag 0 or 1, a number; worldfx::set_setting: kept to its range,
-// used from the next frame on, saved): for tests, and hosts with no menu of their own. 1, or 0 when there's no such setting
-// (or it's a colour).
-extern "C" __declspec(dllexport) uint32_t __cdecl worldfx_set_setting(const char *key, float value)
-{
-	const worldfx::setting *s = worldfx::find_setting(key);
-	if (s == nullptr || s->kind == worldfx::setting::colour)
-		return 0;
-	const float v[3] = { value, 0.0f, 0.0f };
-	return worldfx::set_setting(key, v) ? 1u : 0u;
-}
-
-// The sea as the last drawing had it, for tests: out[0] its sheets' corners loaded (0 none), [1] drawn last frame, [2] the
-// baked water's corners drawn, [3] how far out it reaches (yalms, float bits: look::sea_distance)
-extern "C" __declspec(dllexport) void __cdecl worldfx_sea_stats(uint32_t out[4])
-{
-	std::lock_guard<std::mutex> lock(g.mutex);
-	std::lock_guard<std::mutex> render(g_render_mutex);
-	out[0] = g.renderer != nullptr ? g.renderer->sea_corners() : 0u;
-	out[1] = g.last.sea_corners;
-	out[2] = g.last.water_corners;
-	std::memcpy(out + 3, &g.look.sea_distance, 4);
-}
-
-// The rings on the water, for tests: out[0] how many made since the add-on loaded, [1] how many spread now
-extern "C" __declspec(dllexport) void __cdecl worldfx_ripple_stats(uint32_t out[2])
-{
-	std::lock_guard<std::mutex> lock(g.mutex);
-	out[0] = g.ripples_made;
-	out[1] = ripples_for_drawing(GetTickCount64());
-}
-
 // The last drawing at the world's end, for tests: out[0] blades, [1] draws, [2] the shading pass ran,
 // [3] the game's state was put back after, [4] the sun's shadows were worked out
-extern "C" __declspec(dllexport) void __cdecl worldfx_last_draw(uint32_t out[5])
+void worldfx::last_draw(uint32_t out[5])
 {
 	std::lock_guard<std::mutex> lock(g.mutex);
 	out[0] = g.last.blades + (g.last_at_marker ? g.marker_blades.blades : 0);
@@ -3263,7 +3085,7 @@ extern "C" __declspec(dllexport) void __cdecl worldfx_last_draw(uint32_t out[5])
 
 // For the tests: the world found (width, height; 0 0 none), whether the zone markers name it now (1), how many
 // markers have come since the device was attached
-extern "C" __declspec(dllexport) void __cdecl worldfx_world(uint32_t out[4])
+void worldfx::world_found(uint32_t out[4])
 {
 	std::lock_guard<std::mutex> lock(g.mutex);
 	const D3D12_RESOURCE_DESC w = g.world_rt != nullptr ? g.world_rt->GetDesc() : D3D12_RESOURCE_DESC {};
@@ -3273,16 +3095,7 @@ extern "C" __declspec(dllexport) void __cdecl worldfx_world(uint32_t out[4])
 	out[3] = uint32_t(g.markers);
 }
 
-// For the end-to-end test: whether the last frame read the sun's shadow map, and how many times it was drawn
-// again since the zone loaded
-extern "C" __declspec(dllexport) void __cdecl worldfx_sun_map(uint32_t out[2])
-{
-	std::lock_guard<std::mutex> lock(g.mutex);
-	out[0] = g.last.sun_map ? 1u : 0u;
-	out[1] = g.sun_map_redraws;
-}
-
-// The game's visibility tests (vistest.hpp). The worldfx Ashita addon points the game's calls of its test (FFXiMain
+// The game's visibility tests (vistest.hpp). The game side points the game's calls of its test (FFXiMain
 // 06C280: thiscall on a test object, 9 arguments, ret 24h, 0..256 back) at these entries, one for each call site's
 // kind. Each runs on the game's thread: it asks for the test (its box goes to the GPU at the world's end) and answers
 // with that test object's newest answer, a few frames old. The game's own test runs instead only while no answers
@@ -3354,7 +3167,7 @@ namespace
 }
 
 // The entry for a kind of call site (vistest::kind), or 0
-extern "C" __declspec(dllexport) uintptr_t __cdecl worldfx_vis_entry(uint32_t kind)
+uintptr_t worldfx::vis_entry_for(uint32_t kind)
 {
 	switch (kind)
 	{
@@ -3367,9 +3180,9 @@ extern "C" __declspec(dllexport) uintptr_t __cdecl worldfx_vis_entry(uint32_t ki
 	}
 }
 
-// From the Ashita addon: the game's test (where its calls went), and on or off. Off forgets every answer; the
-// addon puts the calls back first.
-extern "C" __declspec(dllexport) void __cdecl worldfx_vis_setup(uintptr_t original, uint32_t on)
+// From the game side: the game's test (where its calls went), and on or off. Off forgets every answer; the
+// game side puts the calls back first.
+void worldfx::vis_setup(uintptr_t original, uint32_t on)
 {
 	if (original != 0)
 		vis_original = original;
@@ -3382,19 +3195,10 @@ extern "C" __declspec(dllexport) void __cdecl worldfx_vis_setup(uintptr_t origin
 		vistest::reset();
 }
 
-// The characters' and monsters' tests (vistest::actor: kept apart from worldfx_vis_stats, whose 12 words the
-// worldfx Ashita addon reads too): out[0] asked for, out[1] answers kept for them
-extern "C" __declspec(dllexport) void __cdecl worldfx_vis_actors(uint32_t out[2])
-{
-	const vistest::stats s = vistest::get_stats();
-	out[0] = uint32_t(s.by_kind[vistest::actor]);
-	out[1] = s.objects;
-}
-
-// For /worldfx vistest: out[0] tests answered from the depth copy, [1] run by the game, [2] boxes sent to the GPU,
+// For /hifi status: out[0] tests answered from the depth copy, [1] run by the game, [2] boxes sent to the GPU,
 // [3] answers read back, [4] test objects with an answer, [5] boxes dropped (over kMaxBoxes in a frame, or no slot
 // free), [6] ms since the last answers came in (UINT32_MAX: none), [7..10] tests asked for by kind, [11] 1 while on
-extern "C" __declspec(dllexport) void __cdecl worldfx_vis_stats(uint32_t out[12])
+void worldfx::vis_stats(uint32_t out[12])
 {
 	const vistest::stats s = vistest::get_stats();
 	const uint64_t now = GetTickCount64();
@@ -3417,7 +3221,7 @@ extern "C" __declspec(dllexport) void __cdecl worldfx_vis_stats(uint32_t out[12]
 	out[11] = on ? 1u : 0u;
 }
 
-// The panel's text, formatted here and drawn through the host's UI
+// The status text, formatted here and drawn through the menu's UI
 namespace
 {
 	template <typename... A>
@@ -3450,7 +3254,7 @@ namespace
 	}
 }
 
-// The panel's status lines (mutex held)
+// The status lines (mutex held)
 static void status_lines(const worldfx::ui &u)
 {
 	static const float good[4] = { 0.55f, 0.85f, 0.45f, 1.0f }, warn[4] = { 0.95f, 0.75f, 0.3f, 1.0f };
@@ -3487,7 +3291,7 @@ static void status_lines(const worldfx::ui &u)
 	if (weather_fresh())
 		text_wrapped(u, "Weather: %s", weather_text().c_str());
 	else
-		u.text_disabled("Weather: not known (the worldfx Ashita addon sends it)");
+		u.text_disabled("Weather: not known (HiFi XI's game side sends it)");
 	text(u, "Clear sky: %s", g.clear_sky_status.c_str());
 	text(u, "Wet ground: %s; wet now %.0f%%%s", g.wet_status.c_str(), g.wetness * 100.0f, g.last.wet ? " (drawn)" : "");
 	text(u, "Settled snow: %.0f%% lying%s", g.snow_cover * 100.0f, g.last.snow_cover ? " (drawn)" : "");
@@ -3500,7 +3304,7 @@ static void status_lines(const worldfx::ui &u)
 		text_wrapped(u, "Lamps: %s; lit in the game now: %u of them, %u other lights used, %u whole-area lights left out; glowing last frame: %u",
 			g.lamps_status.c_str(), g.lamps_lit, g.lamps_unbaked_used, g.lamps_area, g.last.lamps);
 	else
-		text_wrapped(u, "Lamps: %s; which are lit isn't known (the worldfx Ashita addon sends that)", g.lamps_status.c_str());
+		text_wrapped(u, "Lamps: %s; which are lit isn't known (HiFi XI's game side sends that)", g.lamps_status.c_str());
 	if (GetTickCount64() - g.glows_at < kLiveLightsMs)
 	{
 		const auto fixtures = std::count_if(g.glows.begin(), g.glows.end(), [](const addon_state::glow_light &l) { return l.kind == 2; });
@@ -3508,7 +3312,7 @@ static void status_lines(const worldfx::ui &u)
 			static_cast<unsigned>(fixtures), static_cast<unsigned>(g.glows.size() - fixtures), g.glows_used, g.glows_by_lamps);
 	}
 	else
-		u.text_disabled("Glows: none sent lately (the worldfx Ashita addon sends them)");
+		u.text_disabled("Glows: none sent lately");
 	text(u, "Water: %s", g.water_status.c_str());
 	text(u, "Sea: %s%s", g.sea_status.c_str(), g.last.sea_corners != 0 ? " (drawn)" : "");
 	text(u, "Rings from moving through the water: %u made, %u spreading now", g.ripples_made, g.look.ripple_count);
@@ -3531,12 +3335,12 @@ static void status_lines(const worldfx::ui &u)
 		text(u, "Pushing the grass: %u characters and monsters near, %u of them fighting", g.actor_count, fighting);
 	}
 	else
-		u.text_disabled("Pushing the grass: nobody (the worldfx Ashita addon sends them)");
+		u.text_disabled("Pushing the grass: nobody");
 	if (g.cuts_total != 0)
 		text(u, "Weapon skills cut the grass %u times, the last %.0f s ago%s", g.cuts_total, (GetTickCount64() - g.last_cut_at) / 1000.0,
 			g.grass_cuts ? "" : " (cuts off)");
 	else
-		u.text_disabled("Weapon skills cut the grass: none yet (the worldfx Ashita addon 0.14 sends them)");
+		u.text_disabled("Weapon skills cut the grass: none yet");
 	if (g.dev != nullptr)
 	{
 		text(u, "Blades: %s", g.blades_status.c_str());
@@ -3567,169 +3371,8 @@ static void status_lines(const worldfx::ui &u)
 			const addon_state::pace &w = g.paces[(g.pace_count - 1) % addon_state::kPaces];
 			text(u, "Frame pacing: %.1f ms a frame, the GPU %u presents behind (most since in the game: %u)", w.ms, w.behind, g.most_behind);
 		}
-		text_wrapped(u, "GPU crash reports: %s%s", g.crash_reports.c_str(), g.crash_reports.rfind("on", 0) == 0 ? " (worldfx-gpu-crash.txt next to the add-on)" : "");
+		text_wrapped(u, "GPU crash reports: %s%s", g.crash_reports.c_str(), g.crash_reports.rfind("on", 0) == 0 ? " (worldfx-gpu-crash.txt in the bootloader folder)" : "");
 		text_wrapped(u, "Direct3D 12 debug layer: %s", g.debug_layer_status.c_str());
-	}
-}
-
-void worldfx::draw_panel(const ui &u)
-{
-	std::lock_guard<std::mutex> lock(g.mutex);
-	static const float good[4] = { 0.55f, 0.85f, 0.45f, 1.0f }, warn[4] = { 0.95f, 0.75f, 0.3f, 1.0f };
-	// What stops it working goes above the settings; the rest of the status is under "Status"
-	if (g.dev == nullptr)
-		u.text_colored(warn, "Needs HiFi XI's own d3d8.dll in the bootloader folder (the game's Direct3D 12 device).");
-	else if (!g.error.empty())
-		text_colored(u, warn, "Renderer: %s", g.error.c_str());
-	if (g.shading_held != nullptr && shading_on())
-		text_colored(u, warn, "World shading held: %s", g.shading_held);
-
-	if (u.header("Grass", true))
-	{
-		if (u.checkbox("Draw grass", &g.enabled))
-			set_config("Grass", g.enabled);
-		if (u.slider_float("Grass distance (yalms)", &g.look.distance, 10.0f, 200.0f, "%.0f"))
-			set_config("GrassDistance", g.look.distance);
-		if (u.slider_float("Blade height (yalms)", &g.look.height, 0.1f, 1.5f, "%.2f"))
-			set_config("GrassHeight", g.look.height);
-		if (u.slider_int("Grass thickness", &g.look.tuft, 1, 12))
-			set_config("GrassTuft", g.look.tuft);
-		if (u.slider_float("Fireflies at night (0 = none)", &g.look.fireflies, 0.0f, 2.0f, "%.2f"))
-			set_config("Fireflies", g.look.fireflies);
-		if (u.slider_float("Trodden down where people walk and fight (0 = off)", &g.grass_wear, 0.0f, 2.0f, "%.2f"))
-			set_config("GrassWear", g.grass_wear);
-		if (u.checkbox("Cut by weapon skills", &g.grass_cuts))
-			set_config("GrassCuts", g.grass_cuts);
-	}
-
-	if (u.header("Light and shadow", true))
-	{
-		if (u.slider_float("Ambient occlusion (0 = off)", &g.look.ao_strength, 0.0f, 2.0f, "%.2f"))
-			set_config("AOStrength", g.look.ao_strength);
-		if (u.slider_float("Sun shadows (0 = off)", &g.sun_shadows, 0.0f, 1.0f, "%.2f"))
-			set_config("SunShadows", g.sun_shadows);
-		if (u.slider_float("Moon shadows (share of the sun's, 0 = off)", &g.moon_shadows, 0.0f, 1.0f, "%.2f"))
-			set_config("MoonShadows", g.moon_shadows);
-		if (u.checkbox("Characters cast sun shadows too (the game draws its own)", &g.look.sun_characters))
-			set_config("SunCharacters", g.look.sun_characters);
-		if (u.slider_float("Lamp glow (0 = off)", &g.lamp_glow, 0.0f, 2.0f, "%.2f"))
-			set_config("LampGlow", g.lamp_glow);
-		if (u.slider_float("Lamp shadows (0 = off)", &g.lamp_shadows, 0.0f, 1.0f, "%.2f"))
-			set_config("LampShadows", g.lamp_shadows);
-		if (u.slider_float("Home Points, Survival Guides and such (0 = off)", &g.fixture_glow, 0.0f, 2.0f, "%.2f"))
-			set_config("FixtureGlow", g.fixture_glow);
-		if (u.slider_float("Glowing effects: spells, abilities, fires... (0 = off)", &g.effect_glow, 0.0f, 2.0f, "%.2f"))
-			set_config("EffectGlow", g.effect_glow);
-	}
-
-	if (u.header("Weather", true))
-	{
-		if (u.checkbox("Sun and moon shadows fade as the game dims its sun (cloud, rain...)", &g.weather_shadows))
-			set_config("WeatherShadows", g.weather_shadows);
-		if (u.slider_float("Wet path and stone in rain (0 = off)", &g.wet_ground, 0.0f, 1.0f, "%.2f"))
-			set_config("WetGround", g.wet_ground);
-		if (u.slider_float("Snow settling on the ground while it snows (0 = off; needs snow of its own)", &g.snow_cover_amount, 0.0f, 1.0f, "%.2f"))
-			set_config("SnowCover", g.snow_cover_amount);
-		if (u.slider_float("Its depth (0 = flat)", &g.snow_depth, 0.0f, 2.0f, "%.2f"))
-			set_config("SnowDepth", g.snow_depth);
-		if (u.checkbox("Trails trodden through it", &g.snow_trails))
-			set_config("SnowTrails", g.snow_trails);
-		if (u.checkbox("Rain of its own, in place of the game's", &g.rain_on))
-			set_config("Rain", g.rain_on);
-		if (u.slider_float("How hard it rains (times the weather's)", &g.rain_amount, 0.0f, 2.0f, "%.2f"))
-			set_config("RainAmount", g.rain_amount);
-		if (u.slider_float("Splashes (0 = none)", &g.rain_splashes, 0.0f, 2.0f, "%.2f"))
-			set_config("RainSplashes", g.rain_splashes);
-		if (u.slider_float("Rings on the water (0 = none)", &g.rain_rings, 0.0f, 2.0f, "%.2f"))
-			set_config("RainRings", g.rain_rings);
-		if (u.checkbox("Snow of its own, in place of the game's", &g.snow_on))
-			set_config("Snow", g.snow_on);
-		if (u.slider_float("How hard it snows (times the weather's)", &g.snow_amount, 0.0f, 2.0f, "%.2f"))
-			set_config("SnowAmount", g.snow_amount);
-		if (u.checkbox("Sky of its own: the game's gradient smooth, with a sun, a moon and stars", &g.sky_on))
-			set_config("Sky", g.sky_on);
-		if (u.checkbox("All of the weather its own (with its sky, under open sky: the game's weather left out, its sky layers too)", &g.weather_own))
-			set_config("WeatherOwn", g.weather_own);
-		u.text_disabled("  each part below off: only World FX's goes, the game's stays left out");
-		if (u.checkbox("Clouds, as thick and dark as the weather has them, drifting with the wind", &g.clouds_on))
-			set_config("Clouds", g.clouds_on);
-		if (u.slider_int("Clouds' detail (0 low .. 2 high: steps through them)", &g.cloud_quality, 0, 2))
-			set_config("CloudQuality", g.cloud_quality);
-		if (u.slider_float("Sun shafts in the air (0 = none)", &g.vol_light, 0.0f, 2.0f, "%.2f"))
-			set_config("VolLight", g.vol_light);
-		if (u.slider_float("Fog lying low, thicker in mist, rain and snow (0 = clear air only)", &g.vol_fog, 0.0f, 2.0f, "%.2f"))
-			set_config("VolFog", g.vol_fog);
-		if (u.slider_int("Their detail (0 low .. 2 high: steps through the air)", &g.vol_quality, 0, 2))
-			set_config("VolQuality", g.vol_quality);
-		if (u.slider_int("Clouds' style (0 game-like: soft, in the sky's colours; 1 volumetric heaps)", &g.cloud_style, 0, 1))
-			set_config("CloudStyle", g.cloud_style);
-		if (u.checkbox("Lightning in thunder and thunderstorms: flashes and bolts", &g.lightning_on))
-			set_config("Lightning", g.lightning_on);
-		if (u.slider_float("Dust and sand storms (0 = none)", &g.weather_dust, 0.0f, 2.0f, "%.2f"))
-			set_config("WeatherDust", g.weather_dust);
-		if (u.slider_float("Wind and gales: grass bent, streaks and leaves (0 = none)", &g.weather_wind, 0.0f, 2.0f, "%.2f"))
-			set_config("WeatherWind", g.weather_wind);
-		if (u.slider_float("Heat shimmer in hot spells and heat waves (0 = none)", &g.heat_shimmer, 0.0f, 2.0f, "%.2f"))
-			set_config("HeatShimmer", g.heat_shimmer);
-		if (u.slider_float("Auroras (0 = none)", &g.aurora_amount, 0.0f, 2.0f, "%.2f"))
-			set_config("Aurora", g.aurora_amount);
-		if (u.slider_float("Gloom's fog banks (0 = none)", &g.gloom_fog, 0.0f, 2.0f, "%.2f"))
-			set_config("GloomFog", g.gloom_fog);
-	}
-
-	if (u.header("Frame rate", false))
-	{
-		// (the worldfx Ashita addon reads the option from ReShade.ini every few seconds and points the game's calls)
-		if (u.checkbox("Answer the game's glow, lamp, lens flare and door visibility tests without waiting on the GPU", &g.vis_option))
-			set_config("VisTest", g.vis_option);
-		const vistest::stats s = vistest::get_stats();
-		const uint64_t now = GetTickCount64();
-		if (!g.vis_on)
-			u.text_disabled(g.vis_option ? "On, waiting for the worldfx Ashita addon (0.15 or later) to point the game's calls here" : "Off: the game's own tests (each waits for the GPU)");
-		else if (s.last_answer_ms == 0 || now - s.last_answer_ms > vistest::kLiveMs)
-			u.text_colored(warn, "On, no answers coming in yet: the game's own tests run meanwhile");
-		else
-			text(u, "On: %u objects answered from the depth copy, %llu boxes tested, %llu dropped", s.objects,
-				static_cast<unsigned long long>(s.taken), static_cast<unsigned long long>(s.dropped + g.vis_skipped));
-	}
-
-	if (u.header("Water", true))
-	{
-		if (u.checkbox("Water", &g.look.water))
-			set_config("Water", g.look.water);
-		if (u.slider_float("Reflections (1 = as real water)", &g.look.water_reflect, 0.0f, 2.0f, "%.2f"))
-			set_config("WaterReflections", g.look.water_reflect);
-		if (u.slider_float("Ripples (0 = still)", &g.look.water_ripples, 0.0f, 2.0f, "%.2f"))
-			set_config("WaterRipples", g.look.water_ripples);
-		if (u.slider_float("Darker where deep (0 = off)", &g.look.water_tint, 0.0f, 1.0f, "%.2f"))
-			set_config("WaterDepthTint", g.look.water_tint);
-		if (u.slider_float("Rings from moving (0 = none)", &g.look.water_rings, 0.0f, 2.0f, "%.2f"))
-			set_config("WaterRings", g.look.water_rings);
-		if (u.checkbox("The sea to the horizon: the game's own past the zone's edge drawn as World FX water", &g.look.sea))
-			set_config("WaterSea", g.look.sea);
-	}
-
-	if (u.header("Fine-tuning", false))
-	{
-		if (u.slider_float("Ambient occlusion radius (yalms)", &g.look.ao_radius, 0.3f, 3.0f, "%.2f"))
-			set_config("AORadius", g.look.ao_radius);
-		if (u.slider_float("Lamp glow reach (times the lamp's own range)", &g.lamp_reach, 0.5f, 3.0f, "%.2f"))
-			set_config("LampReach", g.lamp_reach);
-		if (u.checkbox("Lamps: also lit lights the zone's lamp file doesn't list (from the game's light table)", &g.lamps_unbaked))
-			set_config("LampsUnbaked", g.lamps_unbaked);
-		if (u.slider_float("Firefly glow (yalms)", &g.look.firefly_size, 0.05f, 0.4f, "%.2f"))
-			set_config("FireflySize", g.look.firefly_size);
-	}
-
-	if (u.header("Status", false))
-	{
-		status_lines(u);
-		if (u.checkbox("Show the zone's water collision (debug)", &g.look.water_debug))
-			set_config("WaterDebug", g.look.water_debug);
-		u.text_disabled("  blue deep, cyan shallow, yellow steep: at or behind what the game drew; red: something in front of it");
-		if (u.checkbox("Show where the sky of its own repaints (debug)", &g.sky_debug))
-			set_config("SkyDebug", g.sky_debug);
-		u.text_disabled("  magenta: repainted; red: sky left as the game drew it (clouds, its sun and moon, effects over its dome)");
 	}
 }
 
@@ -3748,7 +3391,7 @@ namespace
 	// Read before the device is made (before_device) and only kept here for the menu: they take effect at the next start
 	bool g_crash_reports_setting = true, g_debug_layer_setting = false;
 	// The game's own lens flare, water, rain and character shadows hidden: HiFi XI's game-side parts follow these
-	// (worldfx_setting), the core doesn't (the World FX add-on's Ashita addon had its own commands for them)
+	// (backend::setting), the core doesn't
 	bool g_hide_flare = true, g_hide_game_water = true, g_hide_game_rain = true, g_hide_game_shadows = true;
 
 	std::vector<setting_slot> &slots()

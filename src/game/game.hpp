@@ -2,10 +2,11 @@
 
 // What HiFi XI's game-side parts share (src/game: what the worldfx Ashita addon did, in C++): FFXiMain.dll's code found
 // by pattern, the game's memory read without crashing, its code changed and put back, memory of our own for a routine,
-// and World FX's settings and exports (worldfx_core and the backend, in this same DLL).
+// and World FX's settings (the backend's).
 //
 // Everything here runs on the game's thread (Ashita's present and packet callbacks), as the addon did.
 
+#include "../render/worldfx_feed.hpp" // (what World FX is told of the game)
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -89,37 +90,16 @@ namespace hifi::game
 	bool has_zone_file(const char *kind, uint32_t zone);
 }
 
-// World FX's own functions (worldfx_core and the backend, in this DLL): what the addon called through GetProcAddress
+// HiFi XI's own options (the backend; the tests stub them)
 extern "C"
 {
-	void __cdecl worldfx_grass_actors2(const float *xyzr, const uint32_t *flags, uint32_t count);
-	void __cdecl worldfx_grass_cut(const float *swaths, uint32_t count);
-	void __cdecl worldfx_lamps(const uint32_t *words, uint32_t count);
-	void __cdecl worldfx_glows(const uint32_t *words, uint32_t count);
-	void __cdecl worldfx_weather(const uint32_t *words, uint32_t count);
-	// The game's Vana'diel clock (Earth seconds since 2002-01-01 JST, as FFXiMain 1039E0 has it): the moon's phase
-	void __cdecl worldfx_moon(uint32_t clock);
-	// The zone (0: none; a Mog House 1000 + its room) and whether a character is in (1: logged in, not zoning), every frame
-	void __cdecl worldfx_zone(uint32_t zone, uint32_t in_game);
-	uintptr_t __cdecl worldfx_vis_entry(uint32_t kind);
-	void __cdecl worldfx_vis_setup(uintptr_t original, uint32_t on);
-	void __cdecl worldfx_vis_stats(uint32_t out[12]);
-	int __cdecl worldfx_setting(const char *key, char *out, uint32_t size);
-	uint32_t __cdecl worldfx_casts_characters();
-	uint32_t __cdecl worldfx_drawing();
-	// What of the weather World FX draws of its own now (World FX drawing, its settings on): bits, kWeatherFx* below.
-	// With kWeatherFxAll set, World FX draws all of the zone's weather (its sky, sun, moon, stars, clouds and whatever
-	// the weather brings): the game's own weather elements are all left out, sky layers too.
-	uint32_t __cdecl worldfx_weather_drawn();
-	const char *__cdecl worldfx_folder();
-	// HiFi XI's own options (the backend; the tests stub them)
 	int __cdecl hifixi_option(const char *section, const char *key, char *out, uint32_t size);
 	void __cdecl hifixi_set_option(const char *section, const char *key, const char *value);
 }
 
 namespace hifi::game
 {
-	// worldfx_weather_drawn's bits: each of World FX's own weather parts drawn now (in this zone and weather)
+	// worldfx::weather_drawn's bits: each of World FX's own weather parts drawn now (in this zone and weather)
 	constexpr uint32_t kWeatherFxAll = 1u << 0;       // all of the weather World FX's own: the game's weather left out whole
 	constexpr uint32_t kWeatherFxSky = 1u << 1;       // its sky: the dome, sun, moon, stars
 	constexpr uint32_t kWeatherFxClouds = 1u << 2;    // its clouds, as the weather has them

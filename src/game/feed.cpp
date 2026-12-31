@@ -11,7 +11,7 @@
 
 // The worldfx Ashita addon's worldfx.lua, ported part by part (its comments carried over where they still hold).
 // World FX itself is in this DLL: what the addon looked up with GetProcAddress is called directly, the zone and whether
-// a character is in too (worldfx_zone, every frame).
+// a character is in too (worldfx::set_zone, every frame).
 
 namespace hifi::game::feed
 {
@@ -68,7 +68,7 @@ namespace hifi::game::feed
 		// game's find-by-id for it (mov edx, [esp+4]; mov eax, <the table>; xor ecx, ecx; cmp [eax], edx; je): 256
 		// entries of 0x70 bytes, +0 a light's 4-character id, +8 its D3DLIGHT8 (type +8, colour r g b +0xC, position
 		// +0x3C, range +0x54, brightness +0x68, its Theta). A lamp the game has turned off has brightness 0. Every few
-		// frames the lit ones (point lights with some brightness) go to World FX (worldfx_lamps), which matches them by
+		// frames the lit ones (point lights with some brightness) go to World FX (worldfx::set_lamps), which matches them by
 		// id to the zone's lamps it has baked. Read only.
 		constexpr const char *kLampsPattern = "8B542404B8????????33C93910740E";
 		constexpr uint32_t kLampsCount = 256, kLampWords = 10, kLampsEvery = 3;
@@ -85,7 +85,7 @@ namespace hifi::game::feed
 		// found by the game's own code that uses it: the environment object's global (03D9A0: its +0x10 the weather
 		// object, +0x18 the record the zone is lit by now), the zone renderer's global and where in it the game keeps
 		// the fog it draws the world with (17BEAD), the weather's id (2202B8). Every other frame they go to World FX
-		// (worldfx_weather) as 52 words as the game keeps them; the environment, its weather and the renderer are heap
+		// (worldfx::set_weather) as 52 words as the game keeps them; the environment, its weather and the renderer are heap
 		// objects, read through ReadProcessMemory (one freed under us, while zoning, is a failed read). The record is
 		// sent only when it's the weather's own (+0x18 = the weather's +0x20): entering a zone, the game lights it with a
 		// stand-in for a frame or so. Read only.
@@ -111,7 +111,7 @@ namespace hifi::game::feed
 		// as its clock function (1039E0, `call seconds; add eax, [offset]; ret`) has it: [[the clock object] + 0xC], the
 		// whole seconds the client counts (0DC080: `mov eax, [object]; mov eax, [eax+0Ch]; ret`), plus the offset the
 		// server set. The game's moon is (clock / 24192) mod 12 (18BDE0 -> 103B60) and its 84-day light (103BA0) from
-		// it; World FX works those out (worldfx_moon). Read each frame, never called; the clock object is 0 until the
+		// it; World FX works those out (worldfx::set_moon_clock). Read each frame, never called; the clock object is 0 until the
 		// client starts it (the title screen, logging in): nothing sent then.
 		constexpr const char *kMoonClock = "E8????????0305????????C3";
 		const uint8_t kMoonSeconds[] = { 0xA1, 0, 0, 0, 0, 0x8B, 0x40, 0x0C, 0xC3 }; // (0: any byte)
@@ -138,7 +138,7 @@ namespace hifi::game::feed
 		flare_state g_flare;
 
 		// The game's own character shadows (client notes, "Frame order": 7. shadow receivers), left out while World FX
-		// casts its own (HideGameShadows on, worldfx_casts_characters): drawn both, the game's at its own fixed angle
+		// casts its own (HideGameShadows on, worldfx::casts_characters): drawn both, the game's at its own fixed angle
 		// (elevation held near 41 degrees) and World FX's at the sun's, they lay two silhouettes of different lengths
 		// on the ground, like copies of one (in game, 2026-10-22). The game's shadow dispatcher (033D..) calls one of
 		// three receivers for a character: your silhouette projected (185CA0), a blob (184FE0), another (184C90); each
@@ -175,7 +175,7 @@ namespace hifi::game::feed
 		// The game's visibility tests (FFXiMain 06C280; client-notes "The visibility test, and a replacement that
 		// doesn't wait"): a screen box drawn against the scene's depth and read back from the GPU, which waits for the
 		// GPU to finish the frame so far. Glows, every effect element's fade, the sun's lens flare and doors test every
-		// frame. With World FX's VisTest setting on, these calls go to its entries (worldfx_vis_entry), which answer
+		// frame. With World FX's VisTest setting on, these calls go to its entries (worldfx::vis_entry_for), which answer
 		// from its copy of the world's depth a few frames late, without waiting; the game's own test still runs while
 		// none come in. Characters' and monsters' too (0CC688, the actor draw; their test every frame then, as hifps's
 		// occlusion has it: set_actor_handoff): the one way HiFi XI answers it (hifps's walls, which guessed from the
@@ -270,7 +270,7 @@ namespace hifi::game::feed
 
 		void tell_world_fx()
 		{
-			worldfx_zone(g_zone.told, g_zone.in_game == 1 ? 1u : 0u);
+			worldfx::set_zone(g_zone.told, g_zone.in_game == 1 ? 1u : 0u);
 		}
 
 		void publish_zone(uint32_t zone)
@@ -349,7 +349,7 @@ namespace hifi::game::feed
 			if (!own_index(e, p, now, me))
 			{
 				g_actors.sent = g_actors.fighting = 0;
-				worldfx_grass_actors2(g_actors.buf, g_actors.flags, 0);
+				worldfx::set_actors(g_actors.buf, g_actors.flags, 0);
 				return;
 			}
 			if (float x, y, z; e.position(me, x, y, z))
@@ -380,7 +380,7 @@ namespace hifi::game::feed
 			}
 			g_actors.sent = n;
 			g_actors.fighting = fights;
-			worldfx_grass_actors2(g_actors.buf, g_actors.flags, n);
+			worldfx::set_actors(g_actors.buf, g_actors.flags, n);
 		}
 
 		// Weapon skills: the user, the skill and the targets (server ids); false for any other action
@@ -468,7 +468,7 @@ namespace hifi::game::feed
 			}
 			if (n > 0)
 			{
-				worldfx_grass_cut(buf, n);
+				worldfx::add_cuts(buf, n);
 				g_cuts.sent++;
 				g_cuts.last = skill;
 				g_cuts.any = true;
@@ -530,7 +530,7 @@ namespace hifi::game::feed
 			g_lamps.frames++;
 			if (g_lamps.table == 0 || g_lamps.frames % kLampsEvery != 0)
 				return;
-			worldfx_lamps(g_lamps.buf, read_lamps());
+			worldfx::set_lamps(g_lamps.buf, read_lamps());
 			g_lamps.sent++;
 		}
 
@@ -628,7 +628,7 @@ namespace hifi::game::feed
 			if (g_weather.why != nullptr || g_weather.frames % kWeatherEvery != 0)
 				return;
 			read_weather();
-			worldfx_weather(g_weather.buf, kWeatherWords);
+			worldfx::set_weather(g_weather.buf, kWeatherWords);
 			g_weather.sent++;
 		}
 
@@ -672,7 +672,7 @@ namespace hifi::game::feed
 			g_moon.clock = read_moon_clock();
 			if (g_moon.clock == 0)
 				return;
-			worldfx_moon(g_moon.clock);
+			worldfx::set_moon_clock(g_moon.clock);
 			g_moon.sent++;
 		}
 
@@ -857,7 +857,7 @@ namespace hifi::game::feed
 				if (f.entry != 0 && call_target(f.site) == f.entry)
 					write_code(f.site + 1, f.saved, 4);
 			if (!g_vis.sites.empty())
-				worldfx_vis_setup(0, 0);
+				worldfx::vis_setup(0, 0);
 			g_vis.sites.clear();
 			g_vis.actors = false;
 			if (g_actors_elsewhere != nullptr)
@@ -913,11 +913,11 @@ namespace hifi::game::feed
 					why = "the game's test isn't as expected (another addon hooks it?)";
 					return false;
 				}
-			worldfx_vis_setup(test, 1);
+			worldfx::vis_setup(test, 1);
 			g_vis.sites = found;
 			for (vis_site &f : g_vis.sites)
 			{
-				const uintptr_t entry = worldfx_vis_entry(f.kind);
+				const uintptr_t entry = worldfx::vis_entry_for(f.kind);
 				uint8_t rel[4];
 				put32(rel, uint32_t(entry - (f.site + 5)));
 				if (entry == 0 || !write_code(f.site + 1, rel, 4))
@@ -936,7 +936,7 @@ namespace hifi::game::feed
 		void update_vis()
 		{
 			// (only while World FX draws: it answers them)
-			const bool want = setting_on("VisTest", true) && worldfx_drawing() != 0;
+			const bool want = setting_on("VisTest", true) && worldfx::drawing() != 0;
 			if (want && g_vis.sites.empty() && !g_vis.tried)
 			{
 				g_vis.tried = true;
@@ -961,7 +961,7 @@ namespace hifi::game::feed
 				return !g_vis.why.empty() ? "the game's own (not pointed at World FX: " + g_vis.why + ")"
 					: std::string("the game's own (World FX's VisTest setting is off: the Frame rate tab)");
 			uint32_t b[12] = {};
-			worldfx_vis_stats(b);
+			worldfx::vis_stats(b);
 			char line[512];
 			char since[32];
 			if (b[6] == 0xFFFFFFFFu)
@@ -976,12 +976,12 @@ namespace hifi::game::feed
 
 		// The patches the settings ask for (each tried again only when its setting changes)
 		// What the game's own effects HiFi XI replaces (its water, its weather, its character shadows) are left out
-		// with: only while World FX draws into the game's world (worldfx_drawing). On another output (DXVK, dgVoodoo's
+		// with: only while World FX draws into the game's world (worldfx::drawing). On another output (DXVK, dgVoodoo's
 		// Direct3D 11) HiFi XI's hooks go in all the same, on a device of their own, but nothing of World FX is drawn:
 		// the game keeps its own. (The lens flare isn't replaced, only left out: its setting alone says.)
 		void follow_settings()
 		{
-			const bool drawing = worldfx_drawing() != 0;
+			const bool drawing = worldfx::drawing() != 0;
 			g_wanted.drawing = drawing;
 			const int flare = setting_on("HideFlare", true) ? 1 : 0;
 			if (flare != g_wanted.flare)
@@ -995,7 +995,7 @@ namespace hifi::game::feed
 			// The game's character shadows: out while World FX casts its own (checked every time: the sun sets, a zone
 			// without open sky)
 			{
-				const bool want = drawing && setting_on("HideGameShadows", true) && worldfx_casts_characters() != 0;
+				const bool want = drawing && setting_on("HideGameShadows", true) && worldfx::casts_characters() != 0;
 				std::string shadows_why;
 				if (want != g_shadows.off && !set_shadows(want, shadows_why))
 					g_shadows.why = shadows_why;

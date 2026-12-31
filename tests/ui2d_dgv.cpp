@@ -39,6 +39,7 @@
 #include "../src/host/frameapi.hpp"
 #include "../src/ui2d/frame2d.hpp"
 #include "../src/ui2d/render2d.hpp"
+#include "settings_stubs.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -1922,8 +1923,6 @@ float4 ps() : SV_Target { return colour; }
 // (game.cpp's settings: the plugin's, not used here)
 extern "C" int __cdecl hifixi_option(const char *, const char *, char *, uint32_t) { return 0; }
 extern "C" void __cdecl hifixi_set_option(const char *, const char *, const char *) {}
-extern "C" int __cdecl worldfx_setting(const char *, char *, uint32_t) { return 0; }
-extern "C" const char *__cdecl worldfx_folder() { return ""; }
 
 int main(int argc, char **argv)
 {

@@ -1,8 +1,8 @@
 @echo off
 rem Builds HiFi XI's render engine (src\render: the grass and world shading renderer, the no-wait visibility tests, the
 rem GPU crash reports, with the shaders src\render\grass.hlsl built in, and World FX's core, worldfx_core: what's drawn
-rem when, for whichever host feeds it Direct3D 12's events) into <folder>\worldfx_engine.lib, for the
-rem plugin, the World FX ReShade add-on in ..\reshade-worldfx (still what ships until the plugin draws) and their tests:
+rem when) into <folder>\worldfx_engine.lib, for the plugin and the tests. The core calls the backend's log and settings
+rem (src\backend\backend.hpp): a test without the backend includes tests\settings_stubs.hpp.
 rem   call build_engine.cmd <folder>
 rem From a build.cmd that has set up Visual Studio's x86 compiler and the Windows SDK's paths. The flags are the ones
 rem the add-on was built with when the engine was part of it (moved here unchanged 2026-10-21).

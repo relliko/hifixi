@@ -198,7 +198,7 @@ Shader and PSO creation:
   pins the DLL (`FreeLibraryAndExitThread`). Since step 4d that includes the built-in shaders at attach when the cache
   hasn't them (the first start after a release): `renderer::init(..., shaders_now = false)` takes them from the cache
   or leaves the renderer not `ready()` till `check_shaders` hands them over at a present (polled at every present).
-  Nothing draws and no zone's files are read till then; `worldfx_drawing()` stays 0, so the game keeps its own water
+  Nothing draws and no zone's files are read till then; `worldfx::drawing()` stays 0, so the game keeps its own water
   and weather meanwhile.
 - `src/d3d8/device_draw.cpp:759-818`: our d3d8.dll makes PSOs lazily at the draw that needs one, keyed by state, and
   times each (`lf.pso_ms`, `lf.psos`; PerfLog=1 reports them). No `CachedPSO` or pipeline library is used anywhere:

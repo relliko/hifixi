@@ -1,8 +1,8 @@
 /*
  * Offline test of the game's own water hidden (src/game/gamewater.cpp, the worldfx addon's /worldfx gamewater in
  * C++), as reshade-worldfx's tests/t_gamewater.py tests the addon: each FFXiMain dump mapped at its own base
- * (game_dump.hpp), the routines' memory from 0x30000000, World FX's settings and folder faked (worldfx_setting from a
- * table here, worldfx_folder a folder of the test's own with worldfx-water\<zone>.bin files in it).
+ * (game_dump.hpp), the routines' memory from 0x30000000, World FX's settings and folder faked (hifi::backend::setting from a
+ * table here, hifi::backend::folder a folder of the test's own with worldfx-water\<zone>.bin files in it).
  *   - an image without the game's code: said why, nothing taken;
  *   - a dump whose sites something else had changed already (FFXiMain_041C0000.bin was dumped with the addon's
  *     routines in): said why, nothing written, nothing taken; then the game's own bytes put back there (in the mapped
@@ -25,6 +25,7 @@
 
 #include "../src/game/gamewater.hpp"
 #include "game_dump.hpp"
+#include "../src/backend/backend.hpp"
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -502,24 +503,24 @@ namespace
 	}
 }
 
-extern "C" int __cdecl worldfx_setting(const char *key, char *out, uint32_t size)
+bool hifi::backend::setting(const char *key, std::string &value)
 {
 	const auto v = settings.find(key != nullptr ? key : "");
-	if (v == settings.end() || out == nullptr || size == 0)
-		return 0;
-	const size_t n = v->second.size() < size - 1 ? v->second.size() : size - 1;
-	std::memcpy(out, v->second.data(), n);
-	out[n] = 0;
-	return 1;
+	if (v == settings.end())
+		return false;
+	value = v->second;
+	return true;
 }
 
 // (HiFi XI's own options: none set here, each its default)
 extern "C" int __cdecl hifixi_option(const char *, const char *, char *, uint32_t) { return 0; }
 extern "C" void __cdecl hifixi_set_option(const char *, const char *, const char *) {}
 
-extern "C" const char *__cdecl worldfx_folder()
+const std::wstring &hifi::backend::folder()
 {
-	return folder_given.c_str();
+	static std::wstring wide;
+	wide.assign(folder_given.begin(), folder_given.end());
+	return wide;
 }
 
 int main()

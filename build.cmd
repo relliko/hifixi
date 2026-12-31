@@ -37,7 +37,7 @@ if not exist build mkdir build
 if not exist build\obj mkdir build\obj
 if not exist build\test mkdir build\test
 
-rem The render engine (src\render), as the World FX add-on builds it
+rem The render engine (src\render)
 call "%~dp0build_engine.cmd" build\engine || exit /b 1
 rem Frame generation (src\framegen: AMD's FidelityFX SDK, its shaders compiled with the Windows SDK's DXC)
 call "%~dp0build_framegen.cmd" build\framegen || exit /b 1

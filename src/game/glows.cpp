@@ -2,7 +2,7 @@
  * Glows (glows.hpp): the worldfx Ashita addon's glows (worldfx.lua 0.16: send_glows and what it uses), in C++. Lights
  * for glowing things the game draws but lights nothing with (reshade-worldfx's client notes, "Effects that light": the
  * game's own light element is only on zone fixtures, so a Home Point crystal, a spell or a fire lights nothing round
- * it). Every other frame they go to World FX (worldfx_glows), 10 words each as the lamps go: an id, the kind, colour
+ * it). Every other frame they go to World FX (worldfx::set_glows), 10 words each as the lamps go: an id, the kind, colour
  * r g b, where (the game's world, y down), reach and brightness (as a lamp's). Two kinds:
  * - Fixtures (kind 2): NPCs the game draws glowing (Home Point crystals, Survival Guides, waypoints...), found in
  *   Ashita's entity list by name (kGlowFixtureScan entities a frame); each a light of its kind's colour at its glow's
@@ -596,7 +596,7 @@ namespace hifi::game::glows
 		}
 		else
 			g.effects.clear();
-		worldfx_glows(g.words, g.n);
+		worldfx::set_glows(g.words, g.n);
 		g.sent++;
 	}
 

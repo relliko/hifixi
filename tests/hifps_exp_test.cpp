@@ -26,6 +26,7 @@
 #include "../src/game/hifps/exp.hpp"
 #include "../src/host/frameapi.hpp"
 #include "game_dump.hpp"
+#include "settings_stubs.hpp"
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
@@ -986,14 +987,6 @@ extern "C" int __cdecl hifixi_option(const char *section, const char *key, char 
 extern "C" void __cdecl hifixi_set_option(const char *section, const char *key, const char *value)
 {
 	options[std::string(section) + "." + key] = value != nullptr ? value : "";
-}
-extern "C" int __cdecl worldfx_setting(const char *, char *, uint32_t)
-{
-	return 0;
-}
-extern "C" const char *__cdecl worldfx_folder()
-{
-	return "";
 }
 
 int main()

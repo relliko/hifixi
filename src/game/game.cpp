@@ -1,5 +1,6 @@
 #include "../../deps/ashita/plugins/sdk/Ashita.h" // (its Memory.h needs the rest)
 #include "game.hpp"
+#include "../backend/backend.hpp"
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -170,20 +171,20 @@ namespace hifi::game
 
 	bool setting_on(const char *key, bool fallback)
 	{
-		char text[64] = "";
-		if (worldfx_setting(key, text, sizeof(text)) != 1)
+		std::string text;
+		if (!hifi::backend::setting(key, text))
 			return fallback;
-		return std::strcmp(text, "0") != 0 && _stricmp(text, "false") != 0;
+		return text != "0" && _stricmp(text.c_str(), "false") != 0;
 	}
 
 	float setting_number(const char *key, float fallback)
 	{
-		char text[64] = "";
-		if (worldfx_setting(key, text, sizeof(text)) != 1)
+		std::string text;
+		if (!hifi::backend::setting(key, text))
 			return fallback;
 		char *end = nullptr;
-		const float v = std::strtof(text, &end);
-		return end != text && std::isfinite(v) ? v : fallback;
+		const float v = std::strtof(text.c_str(), &end);
+		return end != text.c_str() && std::isfinite(v) ? v : fallback;
 	}
 
 	bool option_on(const char *section, const char *key, bool fallback)
@@ -235,8 +236,15 @@ namespace hifi::game
 
 	std::string data_folder()
 	{
-		const char *f = worldfx_folder();
-		return f != nullptr ? std::string(f) : std::string();
+		const std::wstring &w = hifi::backend::folder();
+		std::string narrow;
+		const int n = WideCharToMultiByte(CP_ACP, 0, w.c_str(), int(w.size()), nullptr, 0, nullptr, nullptr);
+		if (n > 0)
+		{
+			narrow.assign(size_t(n), '\0');
+			WideCharToMultiByte(CP_ACP, 0, w.c_str(), int(w.size()), narrow.data(), n, nullptr, nullptr);
+		}
+		return narrow;
 	}
 
 	bool has_zone_file(const char *kind, uint32_t zone)

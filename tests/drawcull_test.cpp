@@ -25,6 +25,7 @@
 
 #include "../src/game/drawcull.hpp"
 #include "game_dump.hpp"
+#include "settings_stubs.hpp"
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -740,14 +741,6 @@ extern "C"
 	void __cdecl hifixi_set_option(const char *section, const char *key, const char *value)
 	{
 		g_options[std::string(section != nullptr ? section : "") + "." + (key != nullptr ? key : "")] = value != nullptr ? value : "";
-	}
-	int __cdecl worldfx_setting(const char *, char *, uint32_t)
-	{
-		return 0;
-	}
-	const char *__cdecl worldfx_folder()
-	{
-		return "";
 	}
 }
 

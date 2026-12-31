@@ -119,7 +119,7 @@ namespace grass
 	};
 
 	// The game's weather (client-notes "Weather and sky"), as the worldfx Ashita addon reads it and sends it
-	// (worldfx_weather): kWeatherWords words, as the game keeps them (floats as their bits):
+	// (worldfx::set_weather): kWeatherWords words, as the game keeps them (floats as their bits):
 	//   [0] the weather's id (the server's: 0 fine .. 19 dark; 0xFFFFFFFF not read)
 	//   [1] the weather shown (its 4-character name: the zone's weather folder in use; 0 none)
 	//   [2] while it changes, the one before (its name; 0 none), [3] how far the change is (f32 0..1: the new one's share)

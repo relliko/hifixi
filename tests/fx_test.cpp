@@ -25,6 +25,7 @@
 #include "../src/game/slotmark.hpp"
 #include "../src/zone/zone_gpu.hpp"
 #include "game_dump.hpp"
+#include "settings_stubs.hpp"
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -172,8 +173,6 @@ namespace
 
 extern "C" int __cdecl hifixi_option(const char *, const char *, char *, uint32_t) { return 0; }
 extern "C" void __cdecl hifixi_set_option(const char *, const char *, const char *) {}
-extern "C" int __cdecl worldfx_setting(const char *, char *, uint32_t) { return 0; }
-extern "C" const char *__cdecl worldfx_folder() { return ""; }
 
 int main()
 {

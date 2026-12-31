@@ -17,6 +17,7 @@
 #include "../src/zone/draw.hpp"
 #include "../src/zone/light_split.hpp"
 #include "../src/zone/zoneshadow.hpp"
+#include "settings_stubs.hpp"
 #include <d3d12.h>
 #include <dxgi1_4.h>
 #include <cstdio>
@@ -25,8 +26,6 @@
 // (HiFi XI's options and World FX's settings: not looked at)
 extern "C" int __cdecl hifixi_option(const char *, const char *, char *, uint32_t) { return 0; }
 extern "C" void __cdecl hifixi_set_option(const char *, const char *, const char *) {}
-extern "C" int __cdecl worldfx_setting(const char *, char *, uint32_t) { return 0; }
-extern "C" const char *__cdecl worldfx_folder() { return ""; }
 
 static int failed = 0;
 static void check(bool ok, const char *what)

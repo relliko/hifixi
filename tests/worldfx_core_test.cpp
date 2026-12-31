@@ -19,7 +19,7 @@
  *   C5  not in the field; then the camera not set
  *   C6  out of the game: nothing counted (today the first frame still draws), then "not in the game" counted
  *   C7  the zone guard: nothing drawn till the new zone's files are read; zone 104's statuses; "no blades for this zone"
- *   C8  Grass off: "off"; get_setting and the port at once; on again: drawn
+ *   C8  Grass off: "off"; get_setting and the settings file at once; on again: drawn
  *   C10 a D32 world depth: no blades at the zone's end, all of it at the world's end
  *   C11 three world ends on one list: the second and third ignored; three lists (level 1: the kMaxPasses warning; 2 on:
  *       one zone's begin before them, drawn at the first alone)
@@ -40,6 +40,7 @@
 #include <windows.h>
 #include "worldfx_core.hpp" // (src\render) worldfx::*, grass::*
 #include "frameapi.hpp"     // (src\host) hifi_frame_mark
+#include "../src/backend/backend.hpp"
 #include <d3d12sdklayers.h>
 #include <dxgi1_4.h>
 #include <algorithm>
@@ -57,23 +58,6 @@
 #ifndef WFX_CORE_API
 #define WFX_CORE_API 1
 #endif
-
-extern "C" {
-void __cdecl worldfx_zone(uint32_t zone, uint32_t in_game);
-uint32_t __cdecl worldfx_drawing();
-void __cdecl worldfx_last_draw(uint32_t out[5]);
-void __cdecl worldfx_world(uint32_t out[4]);
-void __cdecl worldfx_grass_actors2(const float *xyzr, const uint32_t *flags, uint32_t count);
-void __cdecl worldfx_grass_cut(const float *swaths, uint32_t count);
-void __cdecl worldfx_lamps(const uint32_t *words, uint32_t count);
-void __cdecl worldfx_glows(const uint32_t *words, uint32_t count);
-void __cdecl worldfx_glow_stats(uint32_t out[5]);
-void __cdecl worldfx_weather(const uint32_t *words, uint32_t count);
-void __cdecl worldfx_moon(uint32_t clock);
-uint32_t __cdecl worldfx_weather_drawn();
-uint32_t __cdecl worldfx_casts_characters();
-uint32_t __cdecl worldfx_set_setting(const char *key, float value);
-}
 
 namespace
 {
@@ -133,7 +117,7 @@ namespace
 		a_beat++;
 	}
 
-	// ---- the port (thread-safe: set_* comes from any thread, under the core's lock)
+	// ---- the backend the core calls (thread-safe: set_* comes from any thread, under the core's lock)
 	std::mutex port_mutex;
 	std::map<std::string, std::string> settings;
 	std::vector<std::string> log_lines;
@@ -195,6 +179,12 @@ namespace
 		p_set(k, s);
 	}
 	void p_set_int(const char *k, int v) { p_set(k, std::to_string(v)); }
+	std::wstring backend_folder;
+	void set_grass_height(float height)
+	{
+		const float v[3] = { height, 0.0f, 0.0f };
+		worldfx::set_setting("GrassHeight", v);
+	}
 	ID3D12Resource *p_resource_of_view(uint64_t v)
 	{
 		std::lock_guard<std::mutex> l(port_mutex);
@@ -302,21 +292,9 @@ namespace
 			sink->push_back(t);
 	}
 	void ui_text_colored(const float *, const char *t) { ui_text(t); }
-	bool ui_checkbox(const char *, bool *) { return false; }
-	bool ui_slider_float(const char *, float *, float, float, const char *) { return false; }
-	bool ui_slider_int(const char *, int *, int, int) { return false; }
-	bool ui_color_edit3(const char *, float *) { return false; }
-	bool ui_button(const char *) { return false; }
-	bool ui_header(const char *, bool) { return true; }
 	worldfx::ui capture_ui()
 	{
 		worldfx::ui u;
-		u.checkbox = ui_checkbox;
-		u.slider_float = ui_slider_float;
-		u.slider_int = ui_slider_int;
-		u.color_edit3 = ui_color_edit3;
-		u.button = ui_button;
-		u.header = ui_header;
 		u.text = ui_text;
 		u.text_colored = ui_text_colored;
 		u.text_disabled = ui_text;
@@ -742,7 +720,7 @@ namespace
 	void zone(uint32_t z, bool in)
 	{
 		told_in = in;
-		worldfx_zone(z, in ? 1u : 0u);
+		worldfx::set_zone(z, in ? 1u : 0u);
 	}
 	void present(gpu &g)
 	{
@@ -945,9 +923,9 @@ namespace
 			xyzr[k * 4 + 3] = 0.6f;
 			flags[k] = uint32_t((i + k) & 1);
 		}
-		worldfx_grass_actors2(xyzr, flags, n_actors);
+		worldfx::set_actors(xyzr, flags, n_actors);
 		const float swath[7] = { grass_at.x, grass_at.y, grass_at.z, 1.5f, grass_at.x + 3.0f, grass_at.y, grass_at.z };
-		worldfx_grass_cut(swath, 1);
+		worldfx::add_cuts(swath, 1);
 		b_at = "lamps";
 		{
 			uint32_t words[20];
@@ -960,7 +938,7 @@ namespace
 				for (int j = 0; j < 8; ++j)
 					w[2 + j] = bits(f[j]);
 			}
-			worldfx_lamps(words, 2);
+			worldfx::set_lamps(words, 2);
 		}
 		b_at = "glows";
 		{
@@ -975,9 +953,9 @@ namespace
 				for (int j = 0; j < 8; ++j)
 					w[2 + j] = bits(f[j]);
 			}
-			worldfx_glows(words, count);
+			worldfx::set_glows(words, count);
 			uint32_t out[5] = {};
-			worldfx_glow_stats(out);
+			worldfx::glow_stats(out);
 			if (out[0] != 3 && out[0] != 5)
 				b_bad_glows++;
 		}
@@ -987,13 +965,13 @@ namespace
 			words[1] = grass::weather_name("fine");
 			words[3] = 0x3F800000u; // (change 1.0)
 			words[7] = 4;           // (the weather object read)
-			worldfx_weather(words, grass::kWeatherWords);
-			worldfx_moon(700000000u + uint32_t(i));
+			worldfx::set_weather(words, grass::kWeatherWords);
+			worldfx::set_moon_clock(700000000u + uint32_t(i));
 		}
 		b_at = "settings";
 		{
 			const float h = (i & 1) ? 0.6f : 0.5f;
-			worldfx_set_setting("GrassHeight", h);
+			set_grass_height(h);
 			float v[3] = {};
 			worldfx::get_setting("GrassHeight", v);
 			if (std::fabs(v[0] - 0.5f) > 1e-6f && std::fabs(v[0] - 0.6f) > 1e-6f)
@@ -1002,12 +980,12 @@ namespace
 		b_at = "stats";
 		{
 			uint32_t out[5];
-			(void)worldfx_weather_drawn();
-			(void)worldfx_casts_characters();
-			(void)worldfx_drawing();
-			worldfx_last_draw(out);
+			(void)worldfx::weather_drawn();
+			(void)worldfx::casts_characters();
+			(void)worldfx::drawing();
+			worldfx::last_draw(out);
 			uint32_t world[4];
-			worldfx_world(world);
+			worldfx::world_found(world);
 		}
 		b_at = "frame_counts";
 		(void)worldfx::frame_counts();
@@ -1019,9 +997,6 @@ namespace
 		lines.clear();
 		sink = &lines;
 		worldfx::draw_status(capture_ui());
-		b_at = "draw_panel";
-		if (i % 4 == 0)
-			worldfx::draw_panel(capture_ui());
 		sink = nullptr;
 		{
 			char want[96];
@@ -1078,9 +1053,9 @@ namespace
 				const std::vector<std::string> o = worldfx::overlay_lines();
 				probe_overlay_empty[gen] = o.empty();
 				probe_overlay_lines[gen] = o.size();
-				b_at = "probe: worldfx_glows";
+				b_at = "probe: worldfx::set_glows";
 				const uint32_t words[10] = { 1, 2, bits(1.0f), bits(1.0f), bits(1.0f), bits(grass_at.x), bits(grass_at.y), bits(grass_at.z), bits(5.0f), bits(5.0f) };
-				worldfx_glows(words, 1);
+				worldfx::set_glows(words, 1);
 				b_at = "probe: frame_counts";
 				(void)worldfx::frame_counts();
 				b_at = "probe: draw_status";
@@ -1169,6 +1144,19 @@ namespace
 		}
 		CloseHandle(event);
 	}
+}
+
+// HiFi XI's backend as the core calls it: the test's own log, settings and folder
+namespace hifi::backend
+{
+	void log(int level, const char *text) { p_log(level, text); }
+	bool read_setting(const char *key, bool &value) { return p_get_bool(key, value); }
+	bool read_setting(const char *key, float &value) { return p_get_float(key, value); }
+	bool read_setting(const char *key, int &value) { return p_get_int(key, value); }
+	void write_setting(const char *key, bool value) { p_set_bool(key, value); }
+	void write_setting(const char *key, float value) { p_set_float(key, value); }
+	void write_setting(const char *key, int value) { p_set_int(key, value); }
+	const std::wstring &folder() { return backend_folder; }
 }
 
 int main(int argc, char **argv)
@@ -1302,7 +1290,7 @@ int main(int argc, char **argv)
 	b_blades_expected = file.blade_count();
 	b_cells_expected = uint32_t(file.cells.size());
 
-	// 4. The port, lean settings (only the blades), the host's sources
+	// 4. The folder, lean settings (only the blades), the backend's sources
 	{
 		const char *lean[][2] = { { "Grass", "1" }, { "AOStrength", "0" }, { "SunShadows", "0" }, { "MoonShadows", "0" }, { "LampGlow", "0" },
 			{ "FixtureGlow", "0" }, { "EffectGlow", "0" }, { "WetGround", "0" }, { "SnowCover", "0" }, { "Rain", "0" }, { "Snow", "0" }, { "Sky", "0" },
@@ -1312,20 +1300,7 @@ int main(int argc, char **argv)
 		for (const auto &kv : lean)
 			settings[kv[0]] = kv[1];
 	}
-	worldfx::port p;
-	p.log = p_log;
-	p.get_bool = p_get_bool;
-	p.get_float = p_get_float;
-	p.get_int = p_get_int;
-	p.set_bool = p_set_bool;
-	p.set_float = p_set_float;
-	p.set_int = p_set_int;
-#if WFX_CORE_API == 1
-	p.resource_of_view = p_resource_of_view;
-	p.format_of_view = p_format_of_view;
-#endif
-	p.folder = folder;
-	worldfx::set_port(p);
+	backend_folder = folder;
 	worldfx::load_settings();
 	worldfx::set_camera_source(camera_source, nullptr);
 	worldfx::set_zone_casters(bounds_probe, zone_draw_none, nullptr);
@@ -1349,8 +1324,8 @@ int main(int argc, char **argv)
 		check(s < 0.5, "C1 attach returns within 0.5 s, the shader cache empty (the shaders compiled on their own thread)");
 #endif
 		uint32_t out[4] = { 9, 9, 9, 9 };
-		worldfx_world(out);
-		check(worldfx::attached() == g.device && worldfx_drawing() == 0 && out[0] == 0 && out[1] == 0 && out[2] == 0 && out[3] == 0,
+		worldfx::world_found(out);
+		check(worldfx::attached() == g.device && worldfx::drawing() == 0 && out[0] == 0 && out[1] == 0 && out[2] == 0 && out[3] == 0,
 			"C1 attached; nothing drawn and no world before any mark");
 	}
 #if WFX_CORE_API >= 4
@@ -1426,16 +1401,16 @@ int main(int argc, char **argv)
 		const picture_diff px = picture("C3");
 		const counts d = delta(before, counts_now());
 		uint32_t last[5] = {}, world[4] = {};
-		worldfx_last_draw(last);
-		worldfx_world(world);
+		worldfx::last_draw(last);
+		worldfx::world_found(world);
 		std::printf("  %s; last drawing %u blades in %u draws; world %u x %u marked %u, %u markers\n", describe(d).c_str(), last[0], last[1], world[0], world[1], world[2], world[3]);
-		check(last[0] > 0 && last[1] > 0, "C3 worldfx_last_draw: blades in draws");
+		check(last[0] > 0 && last[1] > 0, "C3 worldfx::last_draw: blades in draws");
 		check(px.changed * 200 > px.total, "C3 the blades changed more than 0.5% of the world");
 		check(px.centre > 0, "C3 a blade at the centre (where the grass's view looks)");
 		check(px.wall == 0, "C3 nothing behind the wall (the world's depth tested)");
 		check(px.alpha == 0, "C3 the world's alpha untouched");
-		check(worldfx_drawing() == 1, "C3 worldfx_drawing 1");
-		check(world[0] == W && world[1] == H && world[2] == 1 && world[3] == zone_begins, "C3 worldfx_world: 640 x 360, marked, one marker for each zone begin");
+		check(worldfx::drawing() == 1, "C3 worldfx::drawing 1");
+		check(world[0] == W && world[1] == H && world[2] == 1 && world[3] == zone_begins, "C3 worldfx::world_found: 640 x 360, marked, one marker for each zone begin");
 		check(d.drawn == 1 && d.skipped_total() == 0, "C3 +1 frame drawn");
 		const std::vector<std::string> s = status();
 		char want[200];
@@ -1507,7 +1482,7 @@ int main(int argc, char **argv)
 		frame(g, w, { true });
 		px = picture("C6, back in");
 		d = delta(before, counts_now());
-		check(one_skip(d, "not in the game (login, character select, zoning; or the worldfx Ashita addon isn't loaded)") && same_as_reference(px),
+		check(one_skip(d, "not in the game (login, character select, zoning)") && same_as_reference(px),
 			"C6 back in: that frame +1 \"not in the game (...)\", nothing drawn (" + describe(d) + ")");
 		before = counts_now();
 		frame(g, w);
@@ -1558,7 +1533,7 @@ int main(int argc, char **argv)
 		check(worldfx::set_setting("Grass", off), "C8 set_setting(\"Grass\", 0)");
 		float v[3] = { 9, 9, 9 };
 		std::string saved;
-		check(worldfx::get_setting("Grass", v) && v[0] == 0.0f && p_value("Grass", saved) && saved == "0", "C8 get_setting 0 at once; the port holds Grass=0");
+		check(worldfx::get_setting("Grass", v) && v[0] == 0.0f && p_value("Grass", saved) && saved == "0", "C8 get_setting 0 at once; the settings file holds Grass=0");
 		counts before = counts_now();
 		frame(g, w, { true });
 		const picture_diff px = picture("C8");
@@ -1581,7 +1556,7 @@ int main(int argc, char **argv)
 		const picture_diff px = picture("C10");
 		const counts d = delta(before, counts_now());
 		uint32_t last[5] = {};
-		worldfx_last_draw(last);
+		worldfx::last_draw(last);
 		const std::vector<std::string> s = status();
 		char want[160];
 		std::snprintf(want, sizeof(want), "Last frame: %u blades in %u draws.", last[0], last[1]);
@@ -1650,10 +1625,10 @@ int main(int argc, char **argv)
 		uint32_t out[4] = {};
 		for (int i = 0; i < 7; ++i)
 			present(g);
-		worldfx_world(out);
+		worldfx::world_found(out);
 		check(out[2] == 1, "C13 7 presents after the last marker: the world still marked");
 		present(g);
-		worldfx_world(out);
+		worldfx::world_found(out);
 		check(out[2] == 0, "C13 8: no longer marked (kMarkerPresents)");
 		present(g);
 		counts d = delta(before, counts_now());
@@ -1845,7 +1820,7 @@ int main(int argc, char **argv)
 #else
 		check(probe_ok_all && overlay_all, "threads: inside the blades' draw a feed call completes (no lock while recording); the overlay has its line");
 #endif
-		worldfx_set_setting("GrassHeight", 0.5f);
+		set_grass_height(0.5f);
 		graveyard.push_back(little.rt);
 		graveyard.push_back(little.screen);
 		graveyard.push_back(depth_small.res);

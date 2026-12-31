@@ -17,6 +17,7 @@
 #include "../src/bake/runner.hpp"
 #include "../src/render/worldfx_core.hpp"
 #include "game_dump.hpp"
+#include "settings_stubs.hpp"
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -88,19 +89,9 @@ void worldfx::reload_zone()
 	g_reloads++;
 }
 
-// (World FX's functions and HiFi XI's options, as game.cpp refers to them: nothing set here)
+// (HiFi XI's options, as game.cpp refers to them: nothing set here)
 extern "C"
 {
-	void __cdecl worldfx_grass_actors2(const float *, const uint32_t *, uint32_t) {}
-	void __cdecl worldfx_grass_cut(const float *, uint32_t) {}
-	void __cdecl worldfx_lamps(const uint32_t *, uint32_t) {}
-	void __cdecl worldfx_glows(const uint32_t *, uint32_t) {}
-	void __cdecl worldfx_weather(const uint32_t *, uint32_t) {}
-	uintptr_t __cdecl worldfx_vis_entry(uint32_t) { return 0; }
-	void __cdecl worldfx_vis_setup(uintptr_t, uint32_t) {}
-	void __cdecl worldfx_vis_stats(uint32_t out[12]) { std::memset(out, 0, 48); }
-	int __cdecl worldfx_setting(const char *, char *, uint32_t) { return 0; }
-	const char *__cdecl worldfx_folder() { return ""; }
 	int __cdecl hifixi_option(const char *, const char *, char *, uint32_t) { return 0; }
 	void __cdecl hifixi_set_option(const char *, const char *, const char *) {}
 }
