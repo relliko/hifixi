@@ -667,7 +667,7 @@ v2p vs_main(uint vid : SV_VertexID, uint iid : SV_InstanceID)
 	}
 	const float vary = hash(seed * 13.17);
 	const float h = blade.x * lerp(0.33, 1.12, vary * vary) * lerp(0.65, 1.15, id.y) * lerp(0.6, 1.0, thick) * lerp(0.35, 1.0, grown) * fade
-		* lerp(0.15, 1.0, smoothstep(0.0, 1.0, 1.0 - cut)) * (1.0 - 0.4 * worn);
+		* lerp(0.07, 1.0, smoothstep(0.0, 1.0, 1.0 - cut)) * (1.0 - 0.4 * worn);
 
 	float2 push = 0.0;
 	for (uint n = 0; n < (crowd.x & 0xFFFF); ++n)
@@ -694,13 +694,14 @@ v2p vs_main(uint vid : SV_VertexID, uint iid : SV_InstanceID)
 	float2 sway;
 	float bowed;
 	blade_wind(color.w, root.xz, seed, sway, bowed);
-	const float shelter = lerp(0.3, 1.0, saturate(h / max(0.7 * blade.x, 1e-3))); // (short ones stand sheltered)
+	const float shelter = lerp(0.45, 1.0, saturate(h / max(0.6 * blade.x, 1e-3))); // (short ones stand sheltered)
 	sway *= shelter;
 	bowed *= shelter;
 	const float down = max(pushed, flat);
 
 	// (thin near; as they thin out further off, wider, so the field stays as full; and about a pixel at least)
 	float half_width = blade.y * lerp(0.42, 0.7, hash(seed * 9.1)) * min(pow(keep, -0.55), 4.0) * lerp(0.5, 1.0, grown);
+	half_width *= lerp(1.0, 0.4, cut); // (a fresh cut's stubs thin too, or so many of them hide it)
 	half_width = max(half_width, (away * 2.0 / (length(float3(view_proj[0][0], view_proj[1][0], view_proj[2][0])) * max(float(ground.y), 1080.0))) * 0.4);
 	const float s = side ? 1.0 : -1.0;
 	const float w = half_width * (row == segments ? 0.0 : pow(1.0 - t * t, 0.7)) * s;
@@ -750,7 +751,7 @@ v2p vs_main(uint vid : SV_VertexID, uint iid : SV_InstanceID)
 		n = normalize(n + float3(across.x, 0.0, across.y) * s * 0.6);
 		const float f = max(saturate(-L.y), 0.2);
 		const float3 sun = suns * seen / f; // (the sun's light square on)
-		const float facing = dot(normalize(n + up * 0.8), L);
+		const float facing = dot(normalize(n + up * 1.2), L);
 		const float wrapped = saturate((facing + 0.3) / 1.3);
 		const float behind = pow(saturate(dot(-toward, L)), 3.0);
 		const float3 through = float3(1.45, 1.1, 0.35) * (1.15 * behind * lerp(0.25, 1.0, t));

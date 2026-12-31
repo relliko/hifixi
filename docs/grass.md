@@ -20,3 +20,6 @@ about 3 a square yalm; the files are unchanged since GRS2).
 - Short blades stand sheltered from the wind; wear, cuts, pushing, snow and the motion for FSR as before.
 
 Pictures and timing: tests/zone_view.cpp ZONE_VIEW_GRASS (and _HEIGHT, _TUFT, _DISTANCE), ZONE_VIEW_WALK, ZONE_VIEW_WIND.
+
+Tests: `grass_test.exe` runs whole; run_suites.py runs it as eight shares side by side (`part <k> <n>`), about 90 seconds in
+place of ten minutes or more. A new section starts with `if (section("name"))` and a line in `kSectionSeconds`.

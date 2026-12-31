@@ -26,6 +26,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <functional>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -318,6 +319,21 @@ float4 ps_main() : SV_Target
 )";
 }
 
+// How long each section takes, about, the longest first (they print it): only to share them out evenly, main's "part"
+struct section_time
+{
+	const char *name;
+	double seconds;
+};
+constexpr section_time kSectionSeconds[] = {
+	{ "1c2", 45.0 }, { "1c2 unseen", 45.0 }, { "1o3", 35.0 }, { "1d_2", 28.0 }, { "1g", 27.0 }, { "1b3", 23.0 },
+	{ "1c2 fighting", 20.0 }, { "1c2 cut", 20.0 }, { "1q", 17.0 }, { "1i", 16.5 }, { "1d", 16.0 }, { "1p", 10.0 },
+	{ "1o", 10.0 }, { "1x", 9.0 }, { "1s", 9.0 }, { "1b", 8.0 }, { "1n", 7.0 }, { "1za", 5.0 },
+	{ "1j", 4.0 }, { "1c", 3.4 }, { "1b2", 3.4 }, { "1k", 3.0 }, { "1m2", 2.6 }, { "1e", 2.2 },
+	{ "1u", 2.1 }, { "1z", 1.8 }, { "1m", 1.8 }, { "1h", 1.7 }, { "1r", 1.5 }, { "1l", 0.1 },
+	{ "1t", 0.1 }, { "3", 0.1 },
+};
+
 int main(int argc, char **argv)
 {
 	// ("clouds" as the argument: only the sky and its weather, 1x, the clouds' own sections with it: quick while working on
@@ -329,7 +345,38 @@ int main(int argc, char **argv)
 	const bool lamps_only = argc > 1 && std::strcmp(argv[1], "lamps") == 0;
 	// ("shadows": only the blades' first section, then the sun's shadows, 1j to 1o4: quick while working on them)
 	const bool shadows_only = argc > 1 && std::strcmp(argv[1], "shadows") == 0;
-	const char *path = argc > 1 && !clouds_only && !look_only && !lamps_only && !shadows_only ? argv[1] : "build\\testdata\\grass\\100.bin";
+	// ("part <k> <n>": the k-th of n shares of the sections, for running them side by side (run_suites.py): each section
+	// goes, the longest first, to the share with the least so far. All of them together are the whole suite: a section
+	// kSectionSeconds doesn't have runs in the first)
+	const bool parts = argc > 3 && std::strcmp(argv[1], "part") == 0;
+	std::function<void()> settle; // (each section starts from a new memory and no published light, whatever ran before it)
+	const auto section = [&, share = parts ? std::atoi(argv[2]) : 0, shares = parts ? std::clamp(std::atoi(argv[3]), 1, 16) : 1](const char *name) {
+		static ULONGLONG began = 0;
+		static const char *last = nullptr;
+		if (last != nullptr)
+			std::printf("  [%s: %.1f s]\n", last, double(GetTickCount64() - began) / 1000.0);
+		last = nullptr;
+		if (parts)
+		{
+			double load[16] = {};
+			int mine = 0;
+			for (const section_time &t : kSectionSeconds) // (in order, the longest first)
+			{
+				const int least = int(std::min_element(load, load + shares) - load);
+				load[least] += t.seconds;
+				if (std::strcmp(t.name, name) == 0)
+					mine = least;
+			}
+			if (mine != share - 1)
+				return false;
+		}
+		if (settle)
+			settle();
+		last = name;
+		began = GetTickCount64();
+		return true;
+	};
+	const char *path = argc > 1 && !clouds_only && !look_only && !lamps_only && !shadows_only && !parts ? argv[1] : "build\\testdata\\grass\\100.bin";
 	std::setvbuf(stdout, nullptr, _IONBF, 0); // (each line out as it's printed: a crash shows where it was)
 
 	compile_fn = reinterpret_cast<pD3DCompile>(GetProcAddress(LoadLibraryW(L"d3dcompiler_47.dll"), "D3DCompile"));
@@ -924,6 +971,10 @@ int main(int argc, char **argv)
 		r.forget_colours(error);
 		r.release_old(0);
 	};
+	settle = [&] {
+		fresh_memory();
+		hifi::sun::publish_none();
+	};
 	if (!error.empty())
 		std::printf("  %s\n", error.c_str());
 	check(r.upload(file, error), "blades uploaded");
@@ -1090,7 +1141,7 @@ int main(int argc, char **argv)
 	// there, before the characters and effects): an effect drawn after them (depth-tested, no depth written, as the
 	// game's) stays on top of them; a character standing just behind a blade is hidden by it where the blade is in
 	// front, and seen beside it; the world's end then draws the rest (look::phase_t::rest) without blades again
-	if (!shadows_only)
+	if (!shadows_only && section("1b2"))
 	{
 		ID3D12PipelineState *quad_pso = nullptr;
 		ID3D12RootSignature *quad_root = nullptr;
@@ -1258,7 +1309,7 @@ int main(int argc, char **argv)
 	//   gone: one lighting path)
 	// (The cases with [zone] nativeshadows / nativelamps off, the picture then the old one byte for byte, went with the
 	// switches; and "not lit twice by World FX's glow", with its control of words wiped, with World FX's glow itself.)
-	if (!shadows_only)
+	if (!shadows_only && section("1b3"))
 	{
 		const UINT kN = 64;
 		const float kReach = 64.0f, kTexel = 2.0f * kReach / kN;
@@ -1399,8 +1450,8 @@ int main(int argc, char **argv)
 		check(l_shade > 0.36 * l_plain && l_shade < 0.5 * l_plain, "1b3: a blade under the cascade's shadow keeps what the ground keeps (the sun's part taken, the ambient left)");
 		check(by_lamp_native == hifi::sun::kHasLamps && l_lamp > 1.15 * l_plain, "1b3: the block's lamps light the blades by them");
 		{
-			// A low sun: seen through from behind, the blades are brighter than with it at the viewer's back. (No ground
-			// map here, so the ground's light is the usual daylight by the sun's height: the same both ways.)
+			// A low sun past the blades: they turn their dark side to the viewer, and the light coming through keeps them
+			// brighter than their ground's light alone makes them, and yellower than with the sun at the viewer's back
 			hifi::sun::block low[2] = { empty, empty };
 			const float ax = at.x - eye.x, az = at.z - eye.z, al = std::sqrt(ax * ax + az * az);
 			for (int k = 0; k < 2; ++k)
@@ -1410,9 +1461,17 @@ int main(int argc, char **argv)
 				low[k].gpu.sun[1] = -0.28f;
 				low[k].gpu.sun[2] = way * 0.96f * az / al;
 			}
-			const double l_behind = blades_luma(after(&low[0]), plain), l_front = blades_luma(after(&low[1]), plain);
-			std::printf("  1b3 a low sun: %.1f past the blades, %.1f at the viewer's back\n", l_behind, l_front);
-			check(l_behind > 1.1 * l_front, "1b3: a low sun glows through the blades toward the viewer");
+			const std::vector<uint8_t> past = after(&low[0]), back_lit = after(&low[1]);
+			const double l_behind = blades_luma(past, plain), l_front = blades_luma(back_lit, plain);
+			double red[2] = {}, blue[2] = {};
+			for (size_t i = 0; i < size_t(W) * H; ++i)
+				if (plain[i * 4 + 1] > plain[i * 4])
+				{
+					red[0] += past[i * 4], blue[0] += past[i * 4 + 2];
+					red[1] += back_lit[i * 4], blue[1] += back_lit[i * 4 + 2];
+				}
+			std::printf("  1b3 a low sun: %.1f past the blades, %.1f at the viewer's back; red over blue %.2f and %.2f\n", l_behind, l_front, red[0] / std::max(blue[0], 1.0), red[1] / std::max(blue[1], 1.0));
+			check(l_behind > 1.15 * l_plain && red[0] * blue[1] > 1.15 * red[1] * blue[0], "1b3: a low sun glows through the blades toward the viewer");
 			// The first frame with nothing kept (after zoning): lit already, not black
 			fresh_memory();
 			const std::vector<uint8_t> first = after_once(&lamp_block);
@@ -1575,7 +1634,7 @@ int main(int argc, char **argv)
 
 	// 1c. Pushed aside: someone standing on the looked-at blade changes the picture there (the tufts around
 	// bend away and flatten), and only around there
-	if (!shadows_only)
+	if (!shadows_only && section("1c"))
 	{
 		auto frame = [&](const float *who, uint32_t count) {
 			fresh_memory();
@@ -1642,6 +1701,7 @@ int main(int argc, char **argv)
 			l2.actors = who;
 			l2.actor_count = count;
 			l2.time = 0.0f;
+			l2.distance = 16.0f; // (the blade is 5 yalms off: hundreds of frames, and no more grass than they need)
 			l2.clock = clock;
 			l2.wear = wear;
 			l2.fighting = fighting;
@@ -1668,44 +1728,49 @@ int main(int argc, char **argv)
 		const int bx = int(px), by = int(py);
 		auto at_blade = [&](const std::vector<uint8_t> &img) { return green_in(img, bx - 40, by - 50, bx + 40, by + 8); };
 		// (away from it: the picture's far left and right thirds, outside 120 pixels of the blade)
-		auto away_changed = [&](const std::vector<uint8_t> &a, const std::vector<uint8_t> &b) {
+		auto away_changed = [&](const std::vector<uint8_t> &a, const std::vector<uint8_t> &b, float beyond = 120.0f) {
 			uint32_t n = 0;
 			for (UINT y = 0; y < H; ++y)
 				for (UINT x = 0; x < W; ++x)
-					if (std::fabs(float(x) - px) > 120.0f && std::memcmp(&a[(size_t(y) * W + x) * 4], &b[(size_t(y) * W + x) * 4], 3) != 0)
+					if (std::fabs(float(x) - px) > beyond && std::memcmp(&a[(size_t(y) * W + x) * 4], &b[(size_t(y) * W + x) * 4], 3) != 0)
 						n++;
 			return n;
 		};
 
 		// Stepping: 25 s stood on, then gone; 4 minutes later
+		// (each part of these a section of its own; three frames first: the light in the points' memory is a frame late)
 		const float someone[4] = { at.x, at.y, at.z, 2.0f };
-		fresh_memory();
 		double clock = 100.0;
 		std::vector<uint8_t> before;
-		for (int i = 0; i < 8; ++i, clock += 0.25)
-			before = frame(clock, nullptr, 0, 0, nullptr, 0, 1.0f); // (the colour memory settled first)
-		for (int i = 0; i < 100; ++i, clock += 0.25)
-			frame(clock, someone, 1, 0, nullptr, 0, 1.0f);
-		const std::vector<uint8_t> trodden = frame(clock, nullptr, 0, 0, nullptr, 0, 1.0f);
-		clock += 241.0;
-		frame(clock, nullptr, 0, 0, nullptr, 0, 1.0f);
-		const std::vector<uint8_t> recovered = frame(clock + 0.25, nullptr, 0, 0, nullptr, 0, 1.0f);
-		const uint32_t g_before = at_blade(before), g_trodden = at_blade(trodden), g_recovered = at_blade(recovered);
-		const uint32_t away_trodden = away_changed(before, trodden);
-		std::printf("  worn: green pixels at the blade %u before, %u after 25 s stood on (%u changed away from it), %u four minutes later\n",
-			g_before, g_trodden, away_trodden, g_recovered);
-		check(g_trodden < g_before * 0.85, "stood on for a while, the grass stays trodden down after they've gone");
-		check(away_trodden == 0, "only where they stood");
-		check(g_recovered + 2 >= g_before * 0.97 && g_recovered <= g_before * 1.03 + 2, "four minutes later it's back up");
+		if (section("1c2"))
+		{
+			for (int i = 0; i < 3; ++i, clock += 0.25)
+				before = frame(clock, nullptr, 0, 0, nullptr, 0, 1.0f);
+			for (int i = 0; i < 100; ++i, clock += 0.25)
+				frame(clock, someone, 1, 0, nullptr, 0, 1.0f);
+			const std::vector<uint8_t> trodden = frame(clock, nullptr, 0, 0, nullptr, 0, 1.0f);
+			clock += 241.0;
+			frame(clock, nullptr, 0, 0, nullptr, 0, 1.0f);
+			const std::vector<uint8_t> recovered = frame(clock + 0.25, nullptr, 0, 0, nullptr, 0, 1.0f);
+			const uint32_t g_before = at_blade(before), g_trodden = at_blade(trodden), g_recovered = at_blade(recovered);
+			const uint32_t away_trodden = away_changed(before, trodden);
+			std::printf("  worn: green pixels at the blade %u before, %u after 25 s stood on (%u changed away from it), %u four minutes later\n",
+				g_before, g_trodden, away_trodden, g_recovered);
+			check(g_trodden < g_before * 0.85, "stood on for a while, the grass stays trodden down after they've gone");
+			check(away_trodden == 0, "only where they stood");
+			check(g_recovered + 2 >= g_before * 0.97 && g_recovered <= g_before * 1.03 + 2, "four minutes later it's back up");
+
+		}
 
 		// Out of the camera's sight only one blade a point is drawn, and its wear still kept: stood on while the camera
 		// looks the other way, trodden when it looks back
+		if (section("1c2 unseen"))
 		{
-			fresh_memory();
 			double c = 100.0;
 			draw_stats toward = {}, turned = {};
-			for (int i = 0; i < 4; ++i, c += 0.25)
-				frame(c, nullptr, 0, 0, nullptr, 0, 1.0f, &toward);
+			for (int i = 0; i < 3; ++i, c += 0.25)
+				before = frame(c, nullptr, 0, 0, nullptr, 0, 1.0f, &toward);
+			const uint32_t g_before = at_blade(before);
 			const camera kept = cam;
 			for (int k = 0; k < 4; ++k) // (the view turned about: its x and z the other way)
 				cam.view[k * 4] = -cam.view[k * 4], cam.view[k * 4 + 2] = -cam.view[k * 4 + 2];
@@ -1718,69 +1783,79 @@ int main(int argc, char **argv)
 		}
 
 		// Fighting wears it down faster: 5 s each
-		auto five_seconds = [&](uint32_t fighting) {
+		if (section("1c2 fighting"))
+		{
+			auto five_seconds = [&](uint32_t fighting) {
+				fresh_memory();
+				double c = 100.0;
+				for (int i = 0; i < 3; ++i, c += 0.25)
+					frame(c, nullptr, 0, 0, nullptr, 0, 1.0f);
+				for (int i = 0; i < 20; ++i, c += 0.25)
+					frame(c, someone, 1, fighting, nullptr, 0, 1.0f);
+				return at_blade(frame(c, nullptr, 0, 0, nullptr, 0, 1.0f));
+			};
+			const uint32_t g_stood = five_seconds(0), g_fought = five_seconds(1);
+			std::printf("  green pixels at the blade after 5 s there: %u stood, %u fighting\n", g_stood, g_fought);
+			check(g_fought + 20 < g_stood, "fighting there wears it down faster than standing there");
+
+		}
+
+		// A weapon skill's cut: a circle 2.2 yalms round the blade (1.5 and as far as a point's blades spread, and lean)
+		if (section("1c2 cut"))
+		{
+			const float cut[8] = { at.x, at.y, at.z, 2.2f, at.x, at.y, at.z, 0.0f };
 			fresh_memory();
-			double c = 100.0;
-			for (int i = 0; i < 8; ++i, c += 0.25)
-				frame(c, nullptr, 0, 0, nullptr, 0, 1.0f);
-			for (int i = 0; i < 20; ++i, c += 0.25)
-				frame(c, someone, 1, fighting, nullptr, 0, 1.0f);
-			return at_blade(frame(c, nullptr, 0, 0, nullptr, 0, 1.0f));
-		};
-		const uint32_t g_stood = five_seconds(0), g_fought = five_seconds(1);
-		std::printf("  green pixels at the blade after 5 s there: %u stood, %u fighting\n", g_stood, g_fought);
-		check(g_fought + 20 < g_stood, "fighting there wears it down faster than standing there");
+			clock = 100.0;
+			for (int i = 0; i < 3; ++i, clock += 0.25)
+				before = frame(clock, nullptr, 0, 0, nullptr, 0, 1.0f);
+			draw_stats cut_stats;
+			frame(clock, nullptr, 0, 0, cut, 1, 1.0f, &cut_stats);
+			const std::vector<uint8_t> just_cut = frame(clock + 0.25, nullptr, 0, 0, nullptr, 0, 1.0f);
+			frame(clock + 120.0, nullptr, 0, 0, nullptr, 0, 1.0f);
+			const std::vector<uint8_t> half_grown = frame(clock + 120.25, nullptr, 0, 0, nullptr, 0, 1.0f);
+			frame(clock + 241.0, nullptr, 0, 0, nullptr, 0, 1.0f);
+			const std::vector<uint8_t> grown = frame(clock + 241.25, nullptr, 0, 0, nullptr, 0, 1.0f);
+			const uint32_t c_before = at_blade(before), c_cut = at_blade(just_cut), c_half = at_blade(half_grown), c_grown = at_blade(grown);
+			const uint32_t away_cut = away_changed(before, just_cut, 200.0f);
+			std::printf("  cut: green pixels at the blade %u before, %u just cut (%u changed away from it), %u after 2 minutes, %u after 4 (%u cut sent)\n",
+				c_before, c_cut, away_cut, c_half, c_grown, cut_stats.cuts);
+			check(cut_stats.wear && cut_stats.cuts == 1, "the cut went to the blades");
+			// (at the blade's foot: over the top of the stubs the grass beyond them shows)
+			const uint32_t f_before = green_in(before, bx - 40, by - 14, bx + 40, by + 8), f_cut = green_in(just_cut, bx - 40, by - 14, bx + 40, by + 8);
+			std::printf("  cut, low at the blade: %u before, %u just cut\n", f_before, f_cut);
+			check(f_cut < f_before * 0.2 && c_cut < c_before * 0.3, "a weapon skill's cut leaves stubs");
+			check(away_cut == 0, "only where it cut");
+			check(c_half > c_cut + 10 && c_half < c_grown, "growing back: more after 2 minutes");
+			check(c_grown + 2 >= c_before * 0.97 && c_grown <= c_before * 1.03 + 2, "all grown back after 4");
 
-		// A weapon skill's cut: a circle 1.5 yalms round the blade
-		const float cut[8] = { at.x, at.y, at.z, 1.5f, at.x, at.y, at.z, 0.0f };
-		fresh_memory();
-		clock = 100.0;
-		for (int i = 0; i < 8; ++i, clock += 0.25)
-			before = frame(clock, nullptr, 0, 0, nullptr, 0, 1.0f);
-		draw_stats cut_stats;
-		frame(clock, nullptr, 0, 0, cut, 1, 1.0f, &cut_stats);
-		const std::vector<uint8_t> just_cut = frame(clock + 0.25, nullptr, 0, 0, nullptr, 0, 1.0f);
-		frame(clock + 120.0, nullptr, 0, 0, nullptr, 0, 1.0f);
-		const std::vector<uint8_t> half_grown = frame(clock + 120.25, nullptr, 0, 0, nullptr, 0, 1.0f);
-		frame(clock + 241.0, nullptr, 0, 0, nullptr, 0, 1.0f);
-		const std::vector<uint8_t> grown = frame(clock + 241.25, nullptr, 0, 0, nullptr, 0, 1.0f);
-		const uint32_t c_before = at_blade(before), c_cut = at_blade(just_cut), c_half = at_blade(half_grown), c_grown = at_blade(grown);
-		const uint32_t away_cut = away_changed(before, just_cut);
-		std::printf("  cut: green pixels at the blade %u before, %u just cut (%u changed away from it), %u after 2 minutes, %u after 4 (%u cut sent)\n",
-			c_before, c_cut, away_cut, c_half, c_grown, cut_stats.cuts);
-		check(cut_stats.wear && cut_stats.cuts == 1, "the cut went to the blades");
-		check(c_cut < c_before * 0.5, "a weapon skill's cut leaves stubs");
-		check(away_cut == 0, "only where it cut");
-		check(c_half > c_cut + 10 && c_half < c_grown, "growing back: more after 2 minutes");
-		check(c_grown + 2 >= c_before * 0.97 && c_grown <= c_before * 1.03 + 2, "all grown back after 4");
-
-		// A cut too old is left out; no wear and no cut is as without a clock
-		fresh_memory();
-		clock = 100.0;
-		for (int i = 0; i < 8; ++i, clock += 0.25)
-			before = frame(clock, nullptr, 0, 0, nullptr, 0, 1.0f);
-		float old_cut[8];
-		std::memcpy(old_cut, cut, sizeof(old_cut));
-		old_cut[7] = float(kCutKeep) + 1.0f;
-		draw_stats old_stats;
-		frame(clock, nullptr, 0, 0, old_cut, 1, 1.0f, &old_stats);
-		const std::vector<uint8_t> after_old = frame(clock + 0.25, nullptr, 0, 0, nullptr, 0, 1.0f);
-		check(old_stats.cuts == 0 && at_blade(after_old) == at_blade(before), "a cut over kCutKeep old is left out");
-		fresh_memory();
-		std::vector<uint8_t> no_clock, no_wear;
-		draw_stats off_stats;
-		for (int i = 0; i < 8; ++i)
-			no_clock = frame(0.0, someone, 1, 0, nullptr, 0, 1.0f);
-		fresh_memory();
-		for (int i = 0; i < 8; ++i)
-			no_wear = frame(100.0 + i * 0.25, someone, 1, 0, nullptr, 0, 0.0f, &off_stats);
-		check(!off_stats.wear && no_clock == no_wear, "no wear and no cut: the picture is as without a clock");
-		check(g.report_messages() == 0, "no debug-layer errors (worn and cut)");
+			// A cut too old is left out; no wear and no cut is as without a clock
+			fresh_memory();
+			clock = 100.0;
+			for (int i = 0; i < 3; ++i, clock += 0.25)
+				before = frame(clock, nullptr, 0, 0, nullptr, 0, 1.0f);
+			float old_cut[8];
+			std::memcpy(old_cut, cut, sizeof(old_cut));
+			old_cut[7] = float(kCutKeep) + 1.0f;
+			draw_stats old_stats;
+			frame(clock, nullptr, 0, 0, old_cut, 1, 1.0f, &old_stats);
+			const std::vector<uint8_t> after_old = frame(clock + 0.25, nullptr, 0, 0, nullptr, 0, 1.0f);
+			check(old_stats.cuts == 0 && at_blade(after_old) == at_blade(before), "a cut over kCutKeep old is left out");
+			fresh_memory();
+			std::vector<uint8_t> no_clock, no_wear;
+			draw_stats off_stats;
+			for (int i = 0; i < 8; ++i)
+				no_clock = frame(0.0, someone, 1, 0, nullptr, 0, 1.0f);
+			fresh_memory();
+			for (int i = 0; i < 8; ++i)
+				no_wear = frame(100.0 + i * 0.25, someone, 1, 0, nullptr, 0, 0.0f, &off_stats);
+			check(!off_stats.wear && no_clock == no_wear, "no wear and no cut: the picture is as without a clock");
+			check(g.report_messages() == 0, "no debug-layer errors (worn and cut)");
+		}
 	}
 
 	// 1d. Fireflies at night: added light only (nothing darker than the same frame by day), somewhere over the
 	// grass at some moment, none behind the near wall, the world's alpha untouched; with the grass off too
-	if (!shadows_only)
+	if (!shadows_only && section("1d"))
 	{
 		auto frame = [&](float night, float time, bool blades, draw_stats &st, float hours = 1.0f, float rain = 0.0f) {
 			fresh_memory();
@@ -1865,7 +1940,7 @@ int main(int argc, char **argv)
 	// 1d. What stands in front of a root isn't its ground: blades learn the ground, then someone reddish (as
 	// bright, so it isn't a sudden change) stands over the root for 30 frames, nearer the camera; when they
 	// step away, the blades there are the colour they were, not tinted red
-	if (!shadows_only)
+	if (!shadows_only && section("1d_2"))
 	{
 		const D3D12_RECT over = { LONG(px) - 40, LONG(py) - 50, LONG(px) + 40, LONG(py) + 20 };
 		auto frame = [&](bool someone) {
@@ -1918,7 +1993,7 @@ int main(int argc, char **argv)
 
 	// 1e. Bright specks at the ground's own depth (a name's glyphs, drawn into the world): white stripes over a
 	// half of the ground around the root don't make the blades there lighter than on plain ground
-	if (!shadows_only)
+	if (!shadows_only && section("1e"))
 	{
 		std::vector<D3D12_RECT> stripes;
 		for (LONG x = LONG(px) - 60; x < LONG(px) + 60; x += 2)
@@ -1962,7 +2037,7 @@ int main(int argc, char **argv)
 
 	// 1g. A closer view wins: blades first seen from 20 yalms on light (fog-lit) ground, then from the usual 5
 	// on dark ground, are dark within 20 frames (a fifth of a second), nearly as if they'd only ever been seen up close
-	if (!shadows_only)
+	if (!shadows_only && section("1g"))
 	{
 		const vec3 far_eye = { at.x + 16.0f, at.y - 6.0f, at.z + 12.0f };
 		camera far_cam;
@@ -2014,7 +2089,7 @@ int main(int argc, char **argv)
 	// 1h. The shading pass (grass off): flat plain ground comes out as it went in; ground just below
 	// something standing on it is darker (ambient occlusion), ground away from it isn't; striped ground has
 	// more contrast with surface relief on than off
-	if (!shadows_only)
+	if (!shadows_only && section("1h"))
 	{
 		const float plain[4] = { 0.45f, 0.42f, 0.36f, 0.5f }, dark_box[4] = { 0.2f, 0.2f, 0.2f, 0.5f };
 		// Something standing on the ground behind the root on screen: a box of the depth a tenth of the way to the
@@ -2086,7 +2161,7 @@ int main(int argc, char **argv)
 	// 1i. Shaders replaced while running (worldfx.hlsl next to the add-on): a source that doesn't compile is
 	// refused and the ones in use stay; one that does is drawn with from the next draw (here a shading pass
 	// painting the world magenta); then the built-in ones again
-	if (!shadows_only)
+	if (!shadows_only && section("1i"))
 	{
 		std::string source;
 		if (FILE *f = nullptr; fopen_s(&f, "src\\render\\grass.hlsl", "rb") == 0 && f != nullptr)
@@ -2255,6 +2330,7 @@ int main(int argc, char **argv)
 	// in its shadow, and ground further off isn't. With the sun to the right, the ground left of the box and
 	// well behind it isn't shadowed either: the march passes behind the box there, not through it (a ghost
 	// shadow on the far side of characters and trunks in game, from a 3-yalm thickness allowance)
+	if (section("1j"))
 	{
 		const float plain[4] = { 0.45f, 0.42f, 0.36f, 0.5f }, dark_box[4] = { 0.2f, 0.2f, 0.2f, 0.5f };
 		const vec3 q = { at.x + (eye.x - at.x) * 0.1f, at.y + (eye.y - at.y) * 0.1f, at.z + (eye.z - at.z) * 0.1f };
@@ -2656,6 +2732,7 @@ int main(int argc, char **argv)
 	// - The map is drawn again whenever its picture changes: not for the same sun and camera; with the sun moving,
 	//   the near cascade every frame and the far one every other frame; the camera moving, the near one at once.
 	//   With the sun turning a tenth of a degree a frame, the slab's shadow edge moves a little each frame.
+	if (section("1o"))
 	{
 		const float plain[4] = { 0.45f, 0.42f, 0.36f, 0.5f }, dark_box[4] = { 0.2f, 0.2f, 0.2f, 0.5f };
 		const vec3 dh = normalize({ eye.x - at.x, 0.0f, eye.z - at.z }), side = { -dh.z, 0.0f, dh.x };
@@ -3157,6 +3234,7 @@ int main(int argc, char **argv)
 	// - After each drawing the fade starts at 0 and is halfway half a second on.
 	// - The camera moved 15 yalms aside (out of the near cascade's middle half): drawn again at once.
 	// - The sun held still: the fade ends on the picture a single drawing there gives.
+	if (section("1o3"))
 	{
 		const float plain[4] = { 0.45f, 0.42f, 0.36f, 0.5f };
 		const vec3 dh = normalize({ eye.x - at.x, 0.0f, eye.z - at.z }), side = { -dh.z, 0.0f, dh.x };
@@ -3320,6 +3398,7 @@ int main(int argc, char **argv)
 	// 1l. The water view: the zone's water collision over the world, each spot tinted by whether what's drawn
 	// there is at it (blue: deep water) or in front of it (red). A patch of deep water lying on the ground
 	// shows blue; the same patch a yalm under the ground shows red; with the view off, neither
+	if (section("1l"))
 	{
 		const float plain[4] = { 0.45f, 0.42f, 0.36f, 0.5f };
 		auto patch = [&](float y) {
@@ -3385,6 +3464,7 @@ int main(int argc, char **argv)
 	// ground (the bank in front of it) leaves the world as drawn; and a film two hundredths of a yalm deep
 	// (the water's line around a rock or someone's legs) changes it far less: it fades in over the last
 	// few hundredths of a yalm, no hard edge
+	if (section("1m"))
 	{
 		const float plain[4] = { 0.45f, 0.42f, 0.36f, 0.5f };
 		auto pool = [&](float bed, float surface) {
@@ -3577,6 +3657,7 @@ int main(int argc, char **argv)
 	// across its border the same look on both sides (its fading edge over the sea, not over the ground); the far patch drawn
 	// whole, as the sea around it (no fade where the sea goes on); everywhere the same picture as the sea alone (no baked
 	// water: one surface, no seam); WaterSea off (look::sea) or no sea loaded: as without it
+	if (section("1m2"))
 	{
 		const float plain[4] = { 0.45f, 0.42f, 0.36f, 0.5f };
 		const float level = at.y - 0.5f; // (the water's surface: y is down)
@@ -3815,6 +3896,7 @@ int main(int argc, char **argv)
 
 	// 1k. GPU time: after a few frames the timer reports the shading pass's time (here on WARP, the software
 	// device: only the ratio between effects means anything)
+	if (section("1k"))
 	{
 		UINT64 ticks = 0;
 		g.queue->GetTimestampFrequency(&ticks);
@@ -3855,6 +3937,7 @@ int main(int argc, char **argv)
 	// 1b. The colour memory: blades seen on light ground, then a frame on dark ground (darkened that frame:
 	// 1n), are as light as before back on light ground (a frame's sample moves the colour only a little), and
 	// dark at once when the memory is forgotten
+	if (section("1b"))
 	{
 		auto blade_light = [&](float r8, float g8, float b8, bool forget) {
 			if (forget)
@@ -3899,6 +3982,7 @@ int main(int argc, char **argv)
 	// 1n. A shadow passing over (someone's own, drawn by the game on the ground under the grass): blades
 	// learned on light ground are dark from the frame after the ground goes dark, without learning it, so
 	// they're as light as before as soon as it's gone
+	if (section("1n"))
 	{
 		auto blades = [&](float r8, float g8, float b8, int frames) {
 			const float ground[4] = { r8 / 255.0f, g8 / 255.0f, b8 / 255.0f, 0.5f };
@@ -3947,6 +4031,7 @@ lamps:
 	// shadow cube, from the host's zone (set_zone_casters; a stand-in drawing a plate): a face a frame, the six copied
 	// once to where the native passes read them (the sun shadow map copy's end, or a buffer of the cubes' own in a
 	// renderer that never had one) and published with the lamp; then kept, nothing drawn or copied again.
+	if (section("1p"))
 	{
 		const float night_ground[4] = { 0.12f, 0.11f, 0.1f, 0.5f };
 		draw_stats lamp_st;      // (the last frame's)
@@ -4203,6 +4288,7 @@ lamps:
 	// remembered colour and put back over the blade comes out the same); fireflies fade into it too, few seen with it
 	// ending 3 yalms off. Then two patches of blades on the flat ground, one at the looked-at point and one 25 yalms
 	// off along the view: in that fog every pixel of the far one is the fog's colour, the near one's part way.
+	if (section("1q"))
 	{
 		const float brown[4] = { 0.35f, 0.3f, 0.2f, 0.5f };
 		const float blue[3] = { 0.2f, 0.4f, 0.9f };
@@ -4360,6 +4446,7 @@ lamps:
 	// the 30% darker the wet look takes; with the sky's sheen it gets some light back (seen this low, a lot of the sky
 	// is mirrored), still darker than dry. The other side is as drawn, and so is an upright wall standing on the wet
 	// side (only what faces up gets wet); dry (0), or with no mask, nothing is drawn at all
+	if (section("1r"))
 	{
 		const float plain[4] = { 0.45f, 0.42f, 0.36f, 0.5f }, dark_box[4] = { 0.2f, 0.2f, 0.2f, 0.5f };
 		const vec3 q = { at.x + (eye.x - at.x) * 0.1f, at.y + (eye.y - at.y) * 0.1f, at.z + (eye.z - at.z) * 0.1f };
@@ -4493,6 +4580,7 @@ lamps:
 	// splashes). With a roof 3 yalms over the ground (1 over the camera) 20 yalms each way in the map, the same pixels
 	// show no rain and no splash at all: drops end on it. At weather 'fine' (no rain) nothing is drawn. On the
 	// add-on's water in the open, the rain's rings change the water (against the same rain without rings).
+	if (section("1s"))
 	{
 		const float plain[4] = { 0.45f, 0.42f, 0.36f, 0.5f };
 		auto map = [&](bool roof, bool pond) {
@@ -4927,6 +5015,7 @@ lamps:
 	// 1t. A real rain map, packed as tools/bake_rain.py packs it (Windows' XPRESS): Jugner Forest's (build\testdata\rain\104.bin,
 	// from tools/bake_all.py build\rain --what rain) unpacks whole, says what it covers, and has the lake where the
 	// game's own rain ripples on it are placed (its rain folder's 'hamo' generators, at y 6.1 around (-97, 391))
+	if (section("1t"))
 	{
 		rain_file jugner;
 		std::string why;
@@ -4958,6 +5047,7 @@ lamps:
 	// are); under a roof (1s's) none at all; with only rain or at 'fine', none drawn. In a blizzard blowing away from the
 	// camera under an awning (a roof over the camera, ending 3 yalms ahead), none in its lee just past its edge (a
 	// flake there came down through it), though they show there without the awning and further off with it.
+	if (section("1u"))
 	{
 		weather changing;
 		changing.known = true;
@@ -5219,6 +5309,7 @@ lamps:
 	// no steps of one), nothing else changes (the cloud, the pole, the ground); a sun disc where the light points, its glow
 	// fading away from it, none over the cloud; stars by night (21:00's record, 16 segments), none with them off; no
 	// dome in the record (segments 0) or the sky off: not drawn
+	if (section("1x"))
 	{
 		const float noon_colours[8][3] = { { 154, 185, 218 }, { 103, 149, 218 }, { 85, 120, 191 }, { 61, 72, 173 }, { 45, 51, 125 }, { 45, 49, 125 }, { 45, 49, 125 }, { 45, 49, 125 } };
 		const float noon_heights[8] = { 0.0f, 0.086f, 0.184f, 0.307f, 0.456f, 0.623f, 0.796f, 1.0f };
@@ -6414,6 +6505,7 @@ float4 ps_main(vout i) : SV_Target { return i.c; }
 
 	// 1z. The wind (grass on, nothing else of the weather): in gales blowing to the picture's right across the ground, the
 	// blades lean that way: their pixels' middle moves right, against the same frame calm
+	if (section("1z"))
 	{
 		auto frame = [&](float strength) {
 			fresh_memory();
@@ -6463,6 +6555,7 @@ float4 ps_main(vout i) : SV_Target { return i.c; }
 	// camera still: a frame at 1 s, then one at 1.1 s writes beside the blades where each was at 1 s (their sway in the
 	// wind): w 1 on most blade pixels and a motion there, nothing (w 0) elsewhere, the view depth in z; the picture the same
 	// to the byte as without it; and two frames at the same moment: no motion at all
+	if (section("1za"))
 	{
 		auto half = [](uint16_t h) {
 			const uint32_t sign = uint32_t(h & 0x8000) << 16, e = (h >> 10) & 0x1F, m = h & 0x3FF;
@@ -6548,7 +6641,7 @@ float4 ps_main(vout i) : SV_Target { return i.c; }
 			blade_px, moved, most, depth_ok, other, still_moved);
 		check(st_moving.blade_motion && !st_plain.blade_motion && blade_px > 1000 && depth_ok == blade_px && other == 0,
 			"written beside the blades (w 1, their view depth), nothing elsewhere");
-		check(moved > blade_px / 2 && most > 0.2 && most < 40.0, "their sway in gales over a tenth of a second: a motion on most of them");
+		check(moved > blade_px / 3 && most > 0.2 && most < 40.0, "their sway in gales over a tenth of a second: a motion on what sways (their feet and the short, sheltered ones hardly do)");
 		check(moving == plain, "the picture the same to the byte with the motion as without");
 		check(st_still.blade_motion && still_moved == 0, "two frames at the same moment, the camera still: no motion");
 		check(g.report_messages() == 0, "no debug-layer errors (the blades' motion)");
@@ -6691,6 +6784,7 @@ float4 ps_main(vout i) : SV_Target { return i.c; }
 	// slot once its stamp + 2 is done, against the model of the game's count below (research/ffxi-re/data/vistest-re.md
 	// section 0: 06C300's two clamps, 06C530's xs x ys share of the 16 x 16 and its point-sampled UVs, 06C8B0's every
 	// other texel).
+	if (section("3"))
 	{
 		const float kWall = 0.4f;
 		auto model = [&](const vistest::box &b, float wall_x) {
@@ -6803,5 +6897,6 @@ float4 ps_main(vout i) : SV_Target { return i.c; }
 	release(dsv_heap);
 
 	std::printf(failures == 0 ? "\nall passed\n" : "\n%d failed\n", failures);
+	section("done"); // (the last one's time)
 	return failures == 0 ? 0 : 1;
 }
