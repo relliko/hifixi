@@ -37,7 +37,7 @@
  *   /hifi enspell [auto|off|fire|ice|wind|earth|thunder|water|light|dark]   the en-spell effect on your blades,
  *                  HiFi XI's own (src/chars chardraw; [chars] enspell): auto = the element of the en-spell on you
  *                  (Enfire .. Endark, the IIs too); off; or one element always (to look at it)
- *   /hifi nativechars [perpixel|detail [on|off]]   HiFi XI drawing the characters in the game's place (src/chars;
+ *   /hifi nativechars [perpixel|detail|shine [on|off]]   HiFi XI drawing the characters in the game's place (src/chars;
  *                  [chars] perpixel its per-pixel lighting, [chars] detail the detail maps); the game draws any model
  *                  whose data isn't up yet, and for good one with a texture that couldn't be read
  *   /hifi textures [status|on|off|compare|reload]   the texture pack (src/pack; docs/texture-pack-plan.md,
@@ -91,6 +91,7 @@
 #include "../host/retire.hpp"
 #include "../render/worldfx_core.hpp"
 #include "../render/gpu_crash.hpp"
+#include "../render/surroundings.hpp"
 #include "../ui/menu.hpp"
 #include "../pack/memwatch.hpp"
 #include "../pack/pack_module.hpp"
@@ -497,6 +498,7 @@ class hifixi final : public IPlugin
 			say(line);
 		for (const std::string &line : hifi::chars::inject::status())
 			say(line);
+		say(hifi::surroundings::status());
 		for (const std::string &line : hifi::zone::native::status())
 			say(line);
 		say(hifi::game::zonedraw::status());
@@ -796,6 +798,7 @@ class hifixi final : public IPlugin
 			(void)lamp_count;
 			hifi::chars::inject::set_lamps(nullptr, 0);
 		}
+		follow_shine();
 		// (their sun shadows from their meshes: World FX calls for them in its shading pass, once its renderer is up)
 		if (!m_casters_set && hifi::chars::inject::ready())
 		{
@@ -805,6 +808,63 @@ class hifixi final : public IPlugin
 		const bool flowing = m_char_flow.update(hifi::game::charslot::get_counts().sent[3], hifi::chars::marks::get_counts().end);
 		m_char_flowing = flowing;
 		hifi::game::charmodel::set_native(want && flowing && hifi::chars::inject::ready());
+	}
+
+	// What the parts the game marks shiny mirror (docs/character-shine.md): the surroundings' cubes, taken at your chest
+	// (the camera while you can't be found) as the last zone pass was lit, the game's sky behind them; a plain gradient of
+	// the same light until there are any. [chars] shine, per-pixel light only: off, nothing is drawn for it.
+	void follow_shine()
+	{
+		const bool on = hifi::game::option_on("chars", "shine", hifi::chars::options::kShineByDefault) &&
+			hifi::game::option_on("chars", "perpixel", hifi::chars::options::kPerPixelByDefault);
+		hifi::zone::inject::environment e;
+		const bool lit = hifi::zone::inject::last_environment(e);
+		hifi::surroundings::place p;
+		p.known = on && lit && GetTickCount64() - e.at <= 250;
+		p.map = e.map;
+		if (hifi::game::feed::own_position(p.at))
+			p.at[1] -= 1.4f; // (y down)
+		else
+			std::memcpy(p.at, e.camera, sizeof(p.at));
+		std::memcpy(p.sun_dir, e.sun_dir, sizeof(p.sun_dir));
+		std::memcpy(p.sun, e.sun, sizeof(p.sun));
+		std::memcpy(p.ambient, e.ambient, sizeof(p.ambient));
+		hifi::surroundings::set_place(p);
+
+		hifi::chars::shine_look look;
+		look.on = on;
+		grass::weather w;
+		if (worldfx::weather_now(w) && w.record && w.sky_known)
+		{
+			float clear[3], colors[8][3];
+			for (int k = 0; k < 3; ++k)
+			{
+				clear[k] = w.sky_clear[k] / 255.0f;
+				for (int i = 0; i < 8; ++i)
+					colors[i][k] = w.sky_colors[i][k] / 255.0f;
+				const float up = 0.5f * (colors[3][k] + colors[4][k]); // (halfway up, calmed as the cubes' sky)
+				look.sky[k] = up + hifi::surroundings::kSkyCalm * (colors[0][k] - up);
+			}
+			hifi::surroundings::set_sky(clear, colors, w.sky_heights);
+		}
+		else
+		{
+			// (no sky to be had: a cave's, or before the first weather: the fog all round)
+			float colors[8][3], heights[8];
+			for (int i = 0; i < 8; ++i)
+			{
+				std::memcpy(colors[i], e.fog, sizeof(e.fog));
+				heights[i] = i / 7.0f;
+			}
+			std::memcpy(look.sky, e.fog, sizeof(look.sky));
+			hifi::surroundings::set_sky(e.fog, colors, heights);
+		}
+		for (int k = 0; k < 3; ++k)
+			look.side[k] = hifi::chars::shine::kSideShare * e.ambient[k];
+		ID3D12Resource *cubes[2] = {};
+		hifi::chars::inject::set_surroundings(hifi::surroundings::cubes(cubes) ? cubes : nullptr);
+		hifi::surroundings::look(look);
+		hifi::chars::inject::set_shine(look);
 	}
 
 	// charslot's listener: the walk's begin and end to the character models' recording and the model actors'
@@ -825,6 +885,7 @@ class hifixi final : public IPlugin
 		{
 			worldfx::set_zone_casters(hifi::zone::inject::zone_bounds_hook(), hifi::zone::inject::zone_draw_hook(), nullptr);
 			worldfx::set_floor_source(hifi::zone::inject::floor_hook(), nullptr);
+			hifi::surroundings::set_face_source(hifi::zone::inject::face_hook(), nullptr);
 			worldfx::set_camera_source(frame_camera, nullptr);
 			// (and the light split the zone and characters draw: World FX takes it in its shading pass)
 			worldfx::set_light_source([](void *) { return hifi::light::take(); }, nullptr, [](void *) { return hifi::light::marks(); });
@@ -1055,6 +1116,7 @@ public:
 			ashita_log(1, ("the model actors' call not put back: " + why).c_str());
 		// (native characters: the game draws every model again, then the model draw's stub out, the game's own drawing back
 		// with it; the renderer's objects are left: dgVoodoo's lists may still hold them)
+		hifi::surroundings::set_face_source(nullptr, nullptr); // (no more sides drawn; its objects left, as the renderer's)
 		hifi::game::charmodel::set_native(false);
 		if (!hifi::game::charmodel::stop(why))
 			ashita_log(1, ("the model draw's stub not taken out: " + why).c_str());
@@ -1104,6 +1166,11 @@ public:
 			// (World FX's GPU time by section, the costliest first)
 			for (const std::string &line : worldfx::gpu_times())
 				say(line);
+			float side = 0.0f, blur = 0.0f;
+			hifi::surroundings::cost(side, blur);
+			char line[160];
+			std::snprintf(line, sizeof(line), "surroundings (for shine): a side %.3f ms, the last of a set with the blur %.3f ms; nothing between sets", side, blur);
+			say(line);
 		}
 		else if (arg == "glows")
 		{
@@ -1157,6 +1224,17 @@ public:
 				? "Character detail maps on: relief, metal's shine and cavities guessed from each texture (the characters on screen are loaded again for them: the game draws them for a moment meanwhile)."
 				: "Character detail maps on, but they need per-pixel lighting (/hifi nativechars perpixel on).")
 				: "Character detail maps off.");
+		}
+		else if (arg == "nativechars shine" || arg == "nativechars shine on" || arg == "nativechars shine off") // (docs/character-shine.md)
+		{
+			const bool on = arg == "nativechars shine" ? !hifi::game::option_on("chars", "shine", hifi::chars::options::kShineByDefault) : arg == "nativechars shine on";
+			hifi::game::set_option_on("chars", "shine", on);
+			follow_nativechars();
+			say(on ? (hifi::game::option_on("chars", "perpixel", hifi::chars::options::kPerPixelByDefault)
+				? "Shine on: metal armour and weapons mirror what's around you and catch the light."
+				: "Shine on, but it needs per-pixel lighting (/hifi nativechars perpixel on).")
+				: "Shine off.");
+			say(hifi::surroundings::status());
 		}
 		else if (arg == "nativechars" || arg == "nativechars perpixel" || arg == "nativechars perpixel on" || arg == "nativechars perpixel off") // (native characters)
 		{
@@ -1227,7 +1305,7 @@ public:
 				say("HiFi XI's passes can't go in: " + why, true);
 		}
 		else
-			say("/hifi: the menu; /hifi status: what HiFi XI has seen; /hifi glows: the glows lighting the scene now; /hifi gpu: World FX's GPU time by section; /hifi gamedraw zone|chars [on|off]: the game's own drawing off (debug); /hifi zoneslot: the zone pass's markers; /hifi charslot: the character passes' markers; /hifi chardata: the characters' data on the GPU; /hifi nativechars [perpixel|detail [on|off]]: HiFi XI drawing the characters; /hifi enspell [auto|off|<element>]: the en-spell effect on your blades; /hifi zonedata: each zone's data on the GPU; /hifi nativezone [perpixel on|off]: HiFi XI drawing the zone; /hifi weather <name>|off|flash: World FX's own weather forced (debug); /hifi textures [on|off|compare|reload|status]: the texture pack; /hifi reset: its counts again; /hifi off|on: its passes off or on again.");
+			say("/hifi: the menu; /hifi status: what HiFi XI has seen; /hifi glows: the glows lighting the scene now; /hifi gpu: World FX's GPU time by section; /hifi gamedraw zone|chars [on|off]: the game's own drawing off (debug); /hifi zoneslot: the zone pass's markers; /hifi charslot: the character passes' markers; /hifi chardata: the characters' data on the GPU; /hifi nativechars [perpixel|detail|shine [on|off]]: HiFi XI drawing the characters; /hifi enspell [auto|off|<element>]: the en-spell effect on your blades; /hifi zonedata: each zone's data on the GPU; /hifi nativezone [perpixel on|off]: HiFi XI drawing the zone; /hifi weather <name>|off|flash: World FX's own weather forced (debug); /hifi textures [on|off|compare|reload|status]: the texture pack; /hifi reset: its counts again; /hifi off|on: its passes off or on again.");
 		return true;
 	}
 

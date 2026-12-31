@@ -31,6 +31,8 @@ namespace hifi::game::feed
 			float buf[kActorsMax * 4] = {};
 			uint32_t flags[kActorsMax] = {};
 			uint32_t sent = 0, fighting = 0;
+			float own[3] = {}; // (where you stand, the game's axes: own_position)
+			bool own_known = false;
 			// You: the party's target index for you; when it has none, the entity with your server id (looked for at
 			// most every kActorsPick seconds, then kept while it still has it). World FX leaves the characters sent out
 			// of its lamp shadows, and without yours it drew a stepped copy of your silhouette away from a Mog House
@@ -343,11 +345,17 @@ namespace hifi::game::feed
 		void send_actors(const entities &e, const party &p, double now)
 		{
 			uint32_t me = 0;
+			g_actors.own_known = false;
 			if (!own_index(e, p, now, me))
 			{
 				g_actors.sent = g_actors.fighting = 0;
 				worldfx_grass_actors2(g_actors.buf, g_actors.flags, 0);
 				return;
+			}
+			if (float x, y, z; e.position(me, x, y, z))
+			{
+				g_actors.own[0] = x, g_actors.own[1] = z, g_actors.own[2] = y;
+				g_actors.own_known = true;
 			}
 			if (now >= g_actors.next_pick)
 			{
@@ -1021,6 +1029,12 @@ namespace hifi::game::feed
 				std::snprintf(text, sizeof(text), "%u", zone);
 			return text;
 		}
+	}
+
+	bool own_position(float out[3])
+	{
+		std::memcpy(out, g_actors.own, sizeof(g_actors.own));
+		return g_actors.own_known;
 	}
 
 	void frame(const entities &e, const party &p, double now)

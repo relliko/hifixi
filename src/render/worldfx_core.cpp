@@ -2475,6 +2475,13 @@ namespace worldfx
 			g.renderer->set_zone_casters(bounds, draw, context);
 	}
 
+	bool weather_now(grass::weather &out)
+	{
+		std::lock_guard<std::mutex> lock(g.mutex);
+		out = g.weather_real;
+		return out.known && g.weather_at != 0 && GetTickCount64() - g.weather_at < kWeatherLostMs;
+	}
+
 	void set_floor_source(grass::renderer::floor_fn fn, void *context)
 	{
 		std::lock_guard<std::mutex> lock(g.mutex);

@@ -1728,6 +1728,12 @@ int main(int argc, char **argv)
 		const band f_card = measure(3, d_card), f_middle = measure(3, d_card, 240.0f), f_door = measure(3, d_door);
 		std::snprintf(line, sizeof(line), "the far cascade keeps them all at rest: cards %u texels (%u the middle one's), the door %u at its placement (row %.1f)", f_card.n, f_middle.n, f_door.n, f_door.row);
 		check(f_middle.n >= 4 && f_card.n >= f_middle.n + 4 && f_door.n >= 4 && std::fabs(f_door.row - 256.0) < 2.0, line);
+		{
+			inj::environment env;
+			const bool have = inj::last_environment(env);
+			std::snprintf(line, sizeof(line), "the last pass's light kept: map %u, the camera %.1f %.1f %.1f", env.map, env.camera[0], env.camera[1], env.camera[2]);
+			check(have && env.map == 9001 && std::memcmp(env.camera, eye, 12) == 0 && GetTickCount64() - env.at < 60000, line);
+		}
 		std::snprintf(line, sizeof(line), "the bounds take in the second map (y %.0f..%.0f, z %.0f..%.0f); the cascades' number changes as the layer comes in", blo[1], bhi[1], blo[2], bhi[2]);
 		check(bounds_now && blo[1] <= -20.0f && bhi[2] >= 11.0f && gen_before != gen_after, line);
 		{

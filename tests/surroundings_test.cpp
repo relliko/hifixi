@@ -522,8 +522,8 @@ int main()
 	{
 		const sides q = read(done[look.front], 0, sr::kLevels, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
 		const float *top = q.look(0, -1, 0), *low = q.look(1, -0.12f, 0), *down = q.look(0.2f, 1, 0);
-		check(look.ready == 1 && std::fabs(top[2] - 1.0f) < 0.03f && low[2] < 0.42f && low[2] > 0.3f && std::fabs(down[0] - 0.9f) < 0.02f,
-			"  no zone in it: the sky, " + std::to_string(top[2]) + " blue overhead, " + std::to_string(low[2]) + " low down, the colour below the horizon under it");
+		check(look.ready == 1 && std::fabs(top[2] - 0.65f) < 0.02f && low[2] < 0.36f && low[2] > 0.3f && std::fabs(down[0] - 0.9f) < 0.02f,
+			"  no zone in it: the sky, calmed halfway to its horizon's blue (0.3 to 1), " + std::to_string(top[2]) + " blue overhead, " + std::to_string(low[2]) + " low down, the colour below the horizon under it");
 	}
 	c.z = &plain;
 	for (uint32_t z = 3; z < 6; ++z)

@@ -63,6 +63,7 @@ namespace hifi::zone::inject
 			// (the last pass's environment 0, for the ground's colour map: toward the sun, w 0; its diffuse; the ambient)
 			float floor_env[12] = {};
 			bool have_floor_env = false;
+			environment env; // (last_environment, with have_floor_env)
 			bool have_camera = false;
 			frame_lamp lamps[kMaxLamps]; // (and its lamps, when it was drawn here: last_lamps)
 			uint32_t lamp_count = 0;
@@ -419,6 +420,15 @@ namespace hifi::zone::inject
 					g.floor_env[8 + k] = f->ambient[k];
 				}
 				g.have_floor_env = true;
+				g.env.map = f->map;
+				std::memcpy(g.env.sun_dir, f->sun_dir, 12);
+				std::memcpy(g.env.sun, f->sun, 12);
+				std::memcpy(g.env.ambient, f->ambient, 12);
+				std::memcpy(g.env.fog, f->fog, 12);
+				std::memcpy(g.env.camera, f->camera, 12);
+				g.env.fog_start = f->fog_start;
+				g.env.fog_end = f->fog_end;
+				g.env.at = GetTickCount64();
 			}
 			g.lamp_count = f->native ? std::min(f->lamp_count, kMaxLamps) : 0;
 			std::memcpy(g.lamps, f->lamps, size_t(g.lamp_count) * sizeof(frame_lamp));
@@ -620,6 +630,46 @@ namespace hifi::zone::inject
 		return [](void *, ID3D12GraphicsCommandList *list, const float world_to_clip[16], D3D12_CPU_DESCRIPTOR_HANDLE dsv, UINT size) {
 			return record_zone_casters(list, world_to_clip, dsv, size);
 		};
+	}
+
+	bool last_environment(environment &out)
+	{
+		std::lock_guard<std::mutex> lock(g.mutex);
+		out = g.env;
+		return g.have_floor_env;
+	}
+
+	int32_t record_zone_face(ID3D12GraphicsCommandList *list, const float world_to_clip[16], D3D12_CPU_DESCRIPTOR_HANDLE rtv, D3D12_CPU_DESCRIPTOR_HANDLE dsv, UINT size,
+		const float centre[3])
+	{
+		environment e;
+		if (!last_environment(e))
+			return -1;
+		face_light l = {};
+		std::memcpy(l.sun_dir, e.sun_dir, 12);
+		std::memcpy(l.sun, e.sun, 12);
+		std::memcpy(l.ambient, e.ambient, 12);
+		std::memcpy(l.fog, e.fog, 12);
+		l.fog_start = e.fog_start;
+		l.fog_end = e.fog_end;
+		std::memcpy(l.centre, centre, 12);
+		gpu_zone *second = nullptr;
+		gpu_zone *const z = fresh_zone(&second);
+		if (z == nullptr)
+			return -1;
+		std::lock_guard<std::mutex> lock(g.shadow_mutex);
+		if (g.shadow == nullptr)
+			return -1;
+		uint32_t triangles = g.shadow->record_face(list, *z, world_to_clip, rtv, dsv, size, l);
+		if (second != nullptr && g.second_shadow != nullptr)
+			triangles += g.second_shadow->record_face(list, *second, world_to_clip, rtv, dsv, size, l);
+		return int32_t(triangles);
+	}
+
+	surroundings::face_fn face_hook()
+	{
+		return [](void *, ID3D12GraphicsCommandList *list, const float world_to_clip[16], D3D12_CPU_DESCRIPTOR_HANDLE rtv, D3D12_CPU_DESCRIPTOR_HANDLE dsv, UINT size,
+				   const float centre[3]) { return record_zone_face(list, world_to_clip, rtv, dsv, size, centre); };
 	}
 
 	grass::renderer::floor_fn floor_hook()

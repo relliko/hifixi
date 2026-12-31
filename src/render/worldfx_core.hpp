@@ -62,6 +62,8 @@ namespace worldfx
 	void reload_zone();
 	// The GPU time of each of World FX's sections, the costliest first (lines for /hifi gpu and the status)
 	std::vector<std::string> gpu_times();
+	// The game's weather as last sent (its record's sky with it); false when it isn't known or not fresh
+	bool weather_now(grass::weather &out);
 
 	// Weather debug (/hifi weather, the menu's "Weather (debug)"): World FX's own weather (its clouds, rain, snow,
 	// lightning, dust, wind, heat, aurora, gloom, stars, wet ground) drawn as another weather's, whatever the zone's real

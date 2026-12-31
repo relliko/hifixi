@@ -423,7 +423,8 @@ float4 ps_blur(float4 at : SV_Position) : SV_Target
 		std::lock_guard<std::mutex> lock(g.mutex);
 		for (int i = 0; i < 8; ++i)
 		{
-			std::memcpy(g.sky.gradient[i], colors[i], 12);
+			for (int k = 0; k < 3; ++k)
+				g.sky.gradient[i][k] = colors[i][k] + kSkyCalm * (colors[0][k] - colors[i][k]);
 			g.sky.gradient[i][3] = heights[i];
 		}
 		std::memcpy(g.sky.below, clear, 12);

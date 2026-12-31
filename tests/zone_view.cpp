@@ -64,7 +64,10 @@
  *   ZONE_VIEW_CHAR_YAW="deg[|...]": the way each faces (as the view's yaw); none: the camera
  *   ZONE_VIEW_CHAR_HIDE=1: placed and measured but not drawn (no shadow, no capsule): the same picture without them
  *   ZONE_VIEW_SHINE=plain: the parts the game marks shiny mirror a plain gradient (docs/character-shine.md), the sky's
- *     colour from above and kSideShare of the ambient from the side; none, or off: they don't
+ *     colour from above and kSideShare of the ambient from the side; cube (with ZONE_VIEW_FX): the surroundings
+ *     themselves (src/render/surroundings) taken at the first character's chest, a set early and another once the lamps'
+ *     cubes are there, the game's clear sky behind them in the shade of the sky's colour; time: as cube, a set every 8
+ *     frames, for the GPU times printed; none, or off: they don't
  *     It prints each one's pixels' mean brightness in the picture and the ground's round its feet.
  *   Their light is the frame's made-up sun and ambient as the game would set an actor's (light slot 0 and AMBIENT), and
  *   the game's own lamp slot (the zone's strongest lamp at the root, directional) with ZONE_VIEW_LAMPS; per pixel (the
@@ -87,6 +90,7 @@
 #include "../src/render/grass_render.hpp"
 #include "../src/render/lamp_glow.hpp"
 #include "../src/render/sun_shadows.hpp"
+#include "../src/render/surroundings.hpp"
 #include "../src/zone/draw.hpp"
 #include "../src/zone/frame.hpp"
 #include "../src/zone/light_split.hpp"
@@ -1198,6 +1202,8 @@ int main(int argc, char **argv)
 	}
 	// ZONE_VIEW_CHAR (the header has the options): the characters into the cache, each posed and stood on the ground
 	std::vector<view_char> chars;
+	const std::string shine_mode = std::getenv("ZONE_VIEW_SHINE") != nullptr ? std::getenv("ZONE_VIEW_SHINE") : "";
+	ch::shine_look shine_look;
 	float char_actors[4 * 4] = {};
 	const bool chars_hidden = GetEnvironmentVariableA("ZONE_VIEW_CHAR_HIDE", nullptr, 0) != 0;
 	if (!char_specs.empty())
@@ -1287,9 +1293,9 @@ int main(int argc, char **argv)
 		inj::set_options(ch::options::kPerPixelByDefault, false);
 		inj::set_sun(sun_dir, 1.0f);
 		inj::set_lamps(nullptr, 0);
-		if (const char *sh = std::getenv("ZONE_VIEW_SHINE"); sh != nullptr && std::strcmp(sh, "plain") == 0)
+		if (shine_mode == "plain" || shine_mode == "cube" || shine_mode == "time")
 		{
-			ch::shine_look look;
+			ch::shine_look &look = shine_look;
 			look.on = true;
 			std::memcpy(look.sky, sky, 12);
 			for (int k = 0; k < 3; ++k)
@@ -1313,6 +1319,76 @@ int main(int argc, char **argv)
 		if (fx)
 			wfx.set_casters(inj::caster_hook(), nullptr);
 	}
+	// (ZONE_VIEW_SHINE=cube, time: a side of the surroundings after World FX, as the backend draws them at the world's end;
+	// then what the characters are told, for the next frame)
+	const bool cube = fx && !chars.empty() && (shine_mode == "cube" || shine_mode == "time");
+	std::vector<double> side_ms, blur_ms;
+	double shine_clock = 1.0;
+	hifi::zone::face_light face = {};
+	struct face_context
+	{
+		hifi::zone::gpu_zone *zone;
+		hifi::zone::zone_shadow *shadow;
+		hifi::zone::face_light *light;
+		uint32_t triangles;
+	} fc = { &gz, &casters, &face, 0 };
+	if (cube)
+	{
+		std::memcpy(face.sun_dir, f.sun_dir, 12);
+		std::memcpy(face.sun, f.sun, 12);
+		std::memcpy(face.ambient, f.ambient, 12);
+		std::memcpy(face.fog, f.fog, 12);
+		face.fog_start = f.fog_start;
+		face.fog_end = f.fog_end;
+		hifi::surroundings::set_face_source(
+			[](void *p, ID3D12GraphicsCommandList *l, const float m[16], D3D12_CPU_DESCRIPTOR_HANDLE rt, D3D12_CPU_DESCRIPTOR_HANDLE ds, UINT size, const float centre[3]) {
+				face_context &x = *static_cast<face_context *>(p);
+				std::memcpy(x.light->centre, centre, 12);
+				const uint32_t n = x.shadow->record_face(l, *x.zone, m, rt, ds, size, *x.light);
+				x.triangles = std::max(x.triangles, n);
+				return int32_t(n);
+			},
+			&fc);
+		// (a clear noon's dome as the game has it, research/ffxi-re/tools/zone_weather.py, against its lowest colour)
+		const float share[8][3] = { { 1, 1, 1 }, { 0.67f, 0.81f, 1 }, { 0.55f, 0.65f, 0.88f }, { 0.40f, 0.39f, 0.79f }, { 0.29f, 0.28f, 0.57f }, { 0.29f, 0.26f, 0.57f }, { 0.29f, 0.26f, 0.57f }, { 0.29f, 0.26f, 0.57f } };
+		const float heights[8] = { 0, 0.086f, 0.184f, 0.307f, 0.456f, 0.623f, 0.796f, 1 };
+		float colors[8][3];
+		for (int i = 0; i < 8; ++i)
+			for (int k = 0; k < 3; ++k)
+				colors[i][k] = share[i][k] * sky[k];
+		hifi::surroundings::set_sky(sky, colors, heights);
+	}
+	auto surroundings_at_end = [&](ID3D12GraphicsCommandList *l, uint64_t n, uint64_t last) {
+		if (!cube)
+			return;
+		hifi::surroundings::place p;
+		p.known = true;
+		p.map = map;
+		std::memcpy(p.at, chars[0].feet, 12);
+		p.at[1] -= 1.4f;
+		std::memcpy(p.sun_dir, f.sun_dir, 12);
+		std::memcpy(p.sun, f.sun, 12);
+		std::memcpy(p.ambient, f.ambient, 12);
+		shine_clock += (shine_mode == "time" ? n % 8 == 0 : n + 20 == last) ? 10.0 : 0.05;
+		hifi::surroundings::set_clock(shine_clock);
+		hifi::surroundings::set_place(p);
+		hifi::surroundings::on_world_end(device, l);
+	};
+	auto surroundings_after = [&](ID3D12CommandQueue *queue) {
+		if (!cube)
+			return;
+		hifi::surroundings::on_present(queue);
+		float s = 0.0f, b = 0.0f;
+		hifi::surroundings::cost(s, b);
+		if (s > 0.0f && (side_ms.empty() || side_ms.back() != s))
+			side_ms.push_back(s);
+		if (b > 0.0f && (blur_ms.empty() || blur_ms.back() != b))
+			blur_ms.push_back(b);
+		ID3D12Resource *cubes[2] = {};
+		ch::inject::set_surroundings(hifi::surroundings::cubes(cubes) ? cubes : nullptr);
+		hifi::surroundings::look(shine_look);
+		ch::inject::set_shine(shine_look);
+	};
 	// The characters at their marker, after the zone pass and before the blades: this frame's models published as the
 	// game side publishes them (the opaque walk's seq), drawn by the plugin's own injection into the world and its depth
 	ch::inject::world char_world;
@@ -1543,6 +1619,7 @@ int main(int argc, char **argv)
 			list->EndQuery(stamps, D3D12_QUERY_TYPE_TIMESTAMP, 2);
 		std::string error;
 		const grass::draw_stats fs = wfx.draw(list, gt, cam, fl, error);
+		surroundings_at_end(list, n, last);
 		if (stamps != nullptr)
 		{
 			list->EndQuery(stamps, D3D12_QUERY_TYPE_TIMESTAMP, 3);
@@ -1561,6 +1638,7 @@ int main(int argc, char **argv)
 		fence->SetEventOnCompletion(n, e);
 		WaitForSingleObject(e, 60000);
 		stamps_read();
+		surroundings_after(direct);
 		alloc->Reset();
 		list->Reset(alloc, nullptr);
 		wfx.release_old(0);
@@ -1687,6 +1765,21 @@ int main(int argc, char **argv)
 		std::sort(w.begin(), w.end());
 		std::printf("GPU time over the last %zu frames: the zone pass %.2f ms at least, %.2f the middle one; World FX after it %.2f at least, %.2f the middle one\n",
 			z.size(), z.front(), z[z.size() / 2], w.front(), w[w.size() / 2]);
+		if (!chars.empty())
+		{
+			// (the characters', the blades' with it when there are any; every frame's: the least, a tenth of the way up, the middle)
+			auto say = [](const char *what, std::vector<double> v) {
+				if (v.empty())
+					return;
+				std::sort(v.begin(), v.end());
+				std::printf("  %s: %.3f ms at least, %.3f a tenth up, %.3f the middle one (%zu)\n", what, v.front(), v[v.size() / 10], v[v.size() / 2], v.size());
+			};
+			say("the characters", std::vector<double>(blade_ms.begin() + std::min<size_t>(blade_ms.size() / 4, 20), blade_ms.end()));
+			say("a side of the surroundings", side_ms);
+			say("the last side and the blur", blur_ms);
+			if (cube)
+				std::printf("  %s; at most %u triangles a side\n", hifi::surroundings::status().c_str(), fc.triangles);
+		}
 		if (grass_on && !grass_after)
 		{
 			std::vector<double> b(blade_ms.begin() + from, blade_ms.end());

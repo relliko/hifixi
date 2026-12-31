@@ -19,6 +19,7 @@
 #include "../host/retire.hpp"
 #include "../render/worldfx_core.hpp"
 #include "../render/gpu_crash.hpp"
+#include "../render/surroundings.hpp"
 #include <share.h>
 #include <algorithm>
 #include <atomic>
@@ -631,6 +632,10 @@ namespace hifi::backend
 			if (kind == slotmark::world_end)
 			{
 				worldfx::on_world_end(world_of(*fm));
+				// (then a side of the surroundings shiny armour mirrors, when one's due: src/render/surroundings; nothing of it
+				// in this frame's picture)
+				if (!gpu_crash::lost())
+					surroundings::on_world_end(g_device.load(std::memory_order_acquire), fm->list);
 				return;
 			}
 			slotmark::mark m;
@@ -775,6 +780,7 @@ namespace hifi::backend
 		if (queue == nullptr || gpu_crash::lost()) // (the device removed: World FX's own uploads and lists not sent)
 			return;
 		worldfx::on_present(queue);
+		surroundings::on_present(queue);
 		retire::on_present(queue); // (the zone's, effects' and characters' GPU objects let go behind the GPU)
 	}
 

@@ -24,6 +24,9 @@ namespace hifi::surroundings
 	constexpr double kOld = 5.0;                 // the last one is this old (seconds),
 	constexpr float kLight = 0.05f;              // or the light's brightness has changed by this share
 	constexpr float kTurn = 3.0f;                // or its direction by this much (degrees)
+	// The game's sky deepens to a violet blue overhead; mirrored as it is it turned white plates purple (zone_view,
+	// 2026-12-30): each colour of it goes this far toward the horizon's
+	constexpr float kSkyCalm = 0.5f;
 	constexpr double kFade = 0.25;               // a finished set fades in over the last one for this long
 	constexpr double kLost = 1.0;                // a set is still read this long after its place was last known
 
@@ -77,7 +80,7 @@ namespace hifi::surroundings
 	void set_face_source(face_fn fn, void *context);
 	void set_place(const place &p);
 	// The sky behind it: the 8 gradient colours at their 8 heights (0 the horizon .. 1 overhead, rising) and what's below
-	// the horizon, all 0..1 (grass_render.hpp weather's)
+	// the horizon, all 0..1 (grass_render.hpp weather's), as the game has them: calmed here (kSkyCalm)
 	void set_sky(const float clear[3], const float colors[8][3], const float heights[8]);
 
 	void on_world_end(ID3D12Device *device, ID3D12GraphicsCommandList *list);

@@ -25,6 +25,8 @@ namespace hifi::game::feed
 
 	// Each present: World FX told and sent everything; every half second, the game's patches follow the settings
 	void frame(const entities &e, const party &p, double now);
+	// Where you stood at the last frame (the game's axes: x, y down, z; your feet); false when you couldn't be found
+	bool own_position(float out[3]);
 	// Each incoming packet (read only)
 	void packet_in(uint16_t id, const uint8_t *data, uint32_t size, const entities &e);
 	// Everything put back (the plugin unloaded) and forgotten

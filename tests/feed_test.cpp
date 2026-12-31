@@ -297,6 +297,8 @@ namespace
 				a[4] == 103.0f && a[7] == 2.0f && a[8] == 100.0f && a[9] == -11.0f && a[10] == 205.0f && a[11] == 5.0f &&
 				a[12] == 110.0f && a[15] == 0.9f;
 			check(ok, "the characters near sent: you first, then by distance, the game's x, height, z, the radius kept to 0.9..5");
+			float own[3] = {};
+			check(hifi::game::feed::own_position(own) && own[0] == 100.0f && own[1] == -10.0f && own[2] == 200.0f, "where you stand, the game's x, height, z");
 			check(g_sent.fighting.size() == 4 && g_sent.fighting[1] == 1 && g_sent.fighting[0] == 0, "the one fighting marked");
 		}
 		p.target_index = 0;
@@ -307,6 +309,10 @@ namespace
 		now += 1.0;
 		hifi::game::feed::frame(e, p, now);
 		check(g_sent.actors.empty(), "nobody sent when you can't be found");
+		{
+			float own[3] = {};
+			check(!hifi::game::feed::own_position(own), "  nor where you stand");
+		}
 		p.target_index = 5;
 		p.server_id = 0x1000005;
 

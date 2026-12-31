@@ -16,6 +16,7 @@
 
 #include <d3d12.h>
 #include "../render/grass_render.hpp" // (grass::list_state)
+#include "../render/surroundings.hpp" // (face_fn)
 #include "frame.hpp"
 #include <cstdint>
 #include <string>
@@ -67,6 +68,19 @@ namespace hifi::zone::inject
 		uint64_t at = 0;
 	};
 	bool last_camera(frame_camera &out);
+	// The light and air of the last pass drawn here (its environment 0): its map, toward the sun, the sun's diffuse, the
+	// ambient, the fog, the camera, and when (GetTickCount64); false before one
+	struct environment
+	{
+		uint32_t map = 0;
+		float sun_dir[3] = {}, sun[3] = {}, ambient[3] = {}, fog[3] = {}, camera[3] = {};
+		float fog_start = 0.0f, fog_end = 0.0f;
+		uint64_t at = 0;
+	};
+	bool last_environment(environment &out);
+	// One side of the surroundings (surroundings::set_face_source(face_hook(), nullptr)): the zone and its second map as the
+	// last pass had them, lit by its environment; triangles drawn, -1 when there's no fresh zone
+	surroundings::face_fn face_hook();
 	// The lamps of that pass when HiFi XI drew it (its frame's: the ones its objects name, lit), for the native
 	// characters' lamp light (main.cpp hands them over: chars::inject::set_lamps); how many (0 when the game drew it)
 	uint32_t last_lamps(frame_lamp out[kMaxLamps]);
