@@ -74,7 +74,7 @@ The game-thread-only rule:
   the game's thread (the one the game's Direct3D 8 calls come on), and at the plugin's present. No loader's, DXGI's
   or AMD's thread ever runs HiFi XI's code inside a D3D12 call. (`elsewhere()`, `host::quiet`, `quiet_thread` and the
   edit to AMD's FrameInterpolationSwapchainDX12.cpp that called it went with the hooks.)
-- `char_renderer::init` (src/chars/chardraw.cpp) compiles its shaders on the game's thread and three short-lived ones,
+- `char_renderer::init` (src/chars/chardraw.cpp, by src/host/side_by_side.hpp) compiles its shaders on the game's thread and three short-lived ones,
   joined before it goes on: D3DCompile only, through the shader cache; no D3D12 call and no lock of ours but the cache
   folder's. (Four pixel shaders of some 5 s each, once a build: 6 s in all in place of 24.)
 - `src/framegen/framegen.hpp:37-40`: `framegen::present()` runs on the game thread with no HiFi XI lock held.

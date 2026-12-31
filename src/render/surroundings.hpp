@@ -91,6 +91,17 @@ namespace hifi::surroundings
 	bool cubes(ID3D12Resource *out[2]);
 	// What the character pass is told: ready, front, fade
 	void look(chars::shine_look &l);
+	// The light and sky as last known, for the plain gradient. lit: a zone was drawn just now, so the rest means something;
+	// sky: the weather's sky is known (its clear colour, 8 colours at 8 heights: set_sky's)
+	struct air
+	{
+		bool lit = false, sky = false;
+		float fog[3] = {}, ambient[3] = {};
+		float clear[3] = {}, colors[8][3] = {}, heights[8] = {};
+	};
+	// What's mirrored while there's no cube: the sky halfway up it (the fog's colour when it isn't known) above, a share of
+	// the ambient at the sides. Not lit: no shine at all (l.on false), or metal would mirror black
+	void plain(chars::shine_look &l, const air &a);
 	// The GPU's time for a side and for the blur (ms, the last ones; 0 before any)
 	void cost(float &face, float &blur);
 	std::string status();

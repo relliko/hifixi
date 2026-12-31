@@ -24,13 +24,12 @@
 #include "../zone/light_split.hpp"
 #include "../host/retire.hpp"
 #include "../host/shadercache.hpp"
+#include "../host/side_by_side.hpp"
 #include "../render/sun_shadows.hpp"
 #include <algorithm>
-#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <string>
-#include <thread>
 
 
 namespace hifi::chars
@@ -1612,23 +1611,18 @@ float4 pps(p2p i) : SV_Target
 		} results[kEntries];
 		{
 			const std::string models = std::string(light::kHlsl) + light::kHemiSpecHlsl + sun::hlsl("t7") + shine::kHlsl + kShader, blades = kEnShader;
-			std::atomic<size_t> next { 0 };
-			auto work = [&] {
-				for (size_t i; (i = next.fetch_add(1)) < kEntries;)
-				{
-					const entry &e = entries[i];
-					const bool en = e.out == &_en_svs || e.out == &_en_sps || e.out == &_en_pvs || e.out == &_en_pps;
-					const std::string &src = en ? blades : models;
-					results[i].hr = hifi::shadercache::compile(compile, src.data(), src.size(), en ? "hifixi_enspells" : "hifixi_chars", nullptr, nullptr, e.name, e.target,
-						D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &results[i].code, &results[i].errors);
-				}
+			auto one = [&](size_t i) {
+				const entry &e = entries[i];
+				const bool en = e.out == &_en_svs || e.out == &_en_sps || e.out == &_en_pvs || e.out == &_en_pps;
+				const std::string &src = en ? blades : models;
+				results[i].hr = hifi::shadercache::compile(compile, src.data(), src.size(), en ? "hifixi_enspells" : "hifixi_chars", nullptr, nullptr, e.name, e.target,
+					D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &results[i].code, &results[i].errors);
 			};
-			std::thread others[3];
-			for (std::thread &t : others)
-				t = std::thread(work);
-			work();
-			for (std::thread &t : others)
-				t.join();
+			side_by_side(kEntries, 3, one);
+			// (one that failed with nothing said ran out of memory, four at once: again, alone)
+			for (size_t i = 0; i < kEntries; ++i)
+				if (FAILED(results[i].hr) && results[i].errors == nullptr)
+					side_by_side(1, 0, [&](size_t) { one(i); });
 		}
 		for (size_t i = 0; i < kEntries; ++i)
 		{

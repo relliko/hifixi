@@ -831,21 +831,22 @@ class hifixi final : public IPlugin
 		std::memcpy(p.ambient, e.ambient, sizeof(p.ambient));
 		hifi::surroundings::set_place(p);
 
-		hifi::chars::shine_look look;
-		look.on = on;
-		grass::weather w;
-		if (worldfx::weather_now(w) && w.record && w.sky_known)
+		hifi::surroundings::air air;
+		// (lit: a zone drawn in the last two seconds. At character select there is none, and the last zone's light isn't its)
+		air.lit = lit && GetTickCount64() - e.at <= 2000;
+		std::memcpy(air.fog, e.fog, sizeof(air.fog));
+		std::memcpy(air.ambient, e.ambient, sizeof(air.ambient));
+		if (grass::weather w; worldfx::weather_now(w) && w.record && w.sky_known)
 		{
-			float clear[3], colors[8][3];
+			air.sky = true;
 			for (int k = 0; k < 3; ++k)
 			{
-				clear[k] = w.sky_clear[k] / 255.0f;
+				air.clear[k] = w.sky_clear[k] / 255.0f;
 				for (int i = 0; i < 8; ++i)
-					colors[i][k] = w.sky_colors[i][k] / 255.0f;
-				const float up = 0.5f * (colors[3][k] + colors[4][k]); // (halfway up, calmed as the cubes' sky)
-				look.sky[k] = up + hifi::surroundings::kSkyCalm * (colors[0][k] - up);
+					air.colors[i][k] = w.sky_colors[i][k] / 255.0f;
 			}
-			hifi::surroundings::set_sky(clear, colors, w.sky_heights);
+			std::memcpy(air.heights, w.sky_heights, sizeof(air.heights));
+			hifi::surroundings::set_sky(air.clear, air.colors, air.heights);
 		}
 		else
 		{
@@ -856,11 +857,11 @@ class hifixi final : public IPlugin
 				std::memcpy(colors[i], e.fog, sizeof(e.fog));
 				heights[i] = i / 7.0f;
 			}
-			std::memcpy(look.sky, e.fog, sizeof(look.sky));
 			hifi::surroundings::set_sky(e.fog, colors, heights);
 		}
-		for (int k = 0; k < 3; ++k)
-			look.side[k] = hifi::chars::shine::kSideShare * e.ambient[k];
+		hifi::chars::shine_look look;
+		look.on = on;
+		hifi::surroundings::plain(look, air);
 		ID3D12Resource *cubes[2] = {};
 		hifi::chars::inject::set_surroundings(hifi::surroundings::cubes(cubes) ? cubes : nullptr);
 		hifi::surroundings::look(look);

@@ -2735,7 +2735,7 @@ int main(int argc, char **argv)
 					check(nn > 20 && fn > 20 && near_mid / nn < far_mid / fn, text);
 					check(brighter == 0, "  black surroundings, no sun: no light from nowhere (" + std::to_string(brighter) + ")");
 				}
-				// (changed with a list on the way, thrice over)
+				// (changed again and again, their views written into the two places in turn; each frame is waited for here)
 				for (int k = 0; k < 6; ++k)
 				{
 					inj::set_surroundings(k & 1 ? pair : back_);

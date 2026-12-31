@@ -163,7 +163,8 @@ float4 ps_face(v2f i) : SV_Target
 	float3 c = 2 * t.rgb * lit;
 	[branch] if (sl_on())
 		c += sl_lit(sl_glow(i.world, n, n, false), c, 2 * t.rgb * i.vcol.rgb, lit);
-	const float f = saturate((centre.w - length(to)) / max(centre.w - fog.w, 1e-3));
+	const float span = centre.w - fog.w;
+	const float f = span > 1e-3 ? saturate((centre.w - length(to)) / span) : 1; // (none, as the zone pass: draw.cpp)
 	return float4(saturate(lerp(fog.rgb, c, f)), 1);
 }
 )";

@@ -93,7 +93,8 @@ namespace hifi::surroundings
 		_s.drawing = -1;
 	}
 
-	uint32_t scheduler::ready(double now) const { return !_s.have ? 0 : now - _s.fade_from < kFade ? 2 : 1; }
+	// (no step for a while: no world drawn, a load or character select; what comes next may be another zone)
+	uint32_t scheduler::ready(double now) const { return !_s.have || now - _s.known_at > kLost ? 0 : now - _s.fade_from < kFade ? 2 : 1; }
 	float scheduler::fade(double now) const { return float(std::clamp((now - _s.fade_from) / kFade, 0.0, 1.0)); }
 
 	namespace
@@ -535,6 +536,17 @@ float4 ps_blur(float4 at : SV_Position) : SV_Target
 		l.ready = g.done[0] != nullptr && g.done[1] != nullptr ? g.plan.ready(now) : 0;
 		l.front = g.plan.front();
 		l.fade = g.plan.fade(now);
+	}
+
+	void plain(chars::shine_look &l, const air &a)
+	{
+		l.on = l.on && a.lit;
+		for (int k = 0; k < 3; ++k)
+		{
+			const float up = 0.5f * (a.colors[3][k] + a.colors[4][k]);
+			l.sky[k] = a.sky ? up + kSkyCalm * (a.colors[0][k] - up) : a.fog[k];
+			l.side[k] = chars::shine::kSideShare * a.ambient[k];
+		}
 	}
 
 	void cost(float &face, float &blur)

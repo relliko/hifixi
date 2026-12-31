@@ -18,15 +18,20 @@
 #include <DirectXPackedVector.h>
 #include "../src/bake/zonemesh.hpp"
 #include "../src/host/retire.hpp"
+#include "../src/host/side_by_side.hpp"
 #include "../src/render/sun_shadows.hpp"
 #include "../src/render/surroundings.hpp"
 #include "../src/zone/zone_gpu.hpp"
 #include "../src/zone/zoneshadow.hpp"
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <new>
 #include <string>
+#include <system_error>
+#include <thread>
 #include <vector>
 
 // (HiFi XI's options and World FX's settings: not looked at)
@@ -142,8 +147,8 @@ namespace
 		check(part == "0123" && s.ready(t) == 0 && other.face == 0 && s.centre()[0] == -300.0f, "another zone with a set half drawn: nothing ready at once, side 0 from the new place");
 		run(at(-300.0f, 2), 5);
 		t += 6.0;
-		const bool ready_before = s.ready(t) == 1;
 		run(at(-300.0f, 2), 3);
+		const bool ready_before = s.ready(t) == 1;
 		s.failed();
 		const bool kept = s.ready(t) == 1;
 		check(ready_before && kept && run(at(-300.0f, 2), 6) == "012345f", "a side that couldn't be drawn: from side 0 again, what was ready still is");
@@ -157,6 +162,57 @@ namespace
 		const bool none = s.next(gone, t).face < 0 && s.ready(t) == 1;
 		s.next(gone, t + 1.1);
 		check(none && s.ready(t + 1.1) == 0, "the place not known: nothing drawn, the last set read a second more, then none");
+		{
+			// (a load, character select: no world drawn, so no step asked for; what's told the characters must not wait for one)
+			sr::scheduler q;
+			for (int i = 0; i < 6; ++i)
+				q.next(at(0), 10.0);
+			const bool before = q.ready(10.5) == 1, gone_ = q.ready(11.5) == 0;
+			q.next(at(0), 12.0);
+			check(before && gone_ && q.ready(12.0) == 1, "no world drawn for over a second (zoning, character select): not read, whatever is drawn next; the same zone again: read again");
+		}
+	}
+
+	// What the characters are told while there's no cube: the plain gradient
+	void plain_tests()
+	{
+		hifi::chars::shine_look l;
+		sr::air a;
+		l.on = true;
+		sr::plain(l, a);
+		check(!l.on, "no zone lit yet, or not for a while (character select): no shine at all, not a black one");
+		a.lit = true;
+		for (int k = 0; k < 3; ++k)
+			a.fog[k] = 0.3f, a.ambient[k] = 0.5f;
+		l.on = true;
+		sr::plain(l, a);
+		check(l.on && l.sky[0] == 0.3f && std::fabs(l.side[0] - 0.2f) < 1e-6f, "  a lit zone and no sky known: the fog's colour above, 0.4 of the ambient at the sides");
+		a.sky = true;
+		for (int i = 0; i < 8; ++i)
+			for (int k = 0; k < 3; ++k)
+				a.colors[i][k] = 0.1f * float(i);
+		sr::plain(l, a);
+		check(l.on && std::fabs(l.sky[0] - 0.175f) < 1e-6f, "  its sky known: halfway up it, calmed as the cube's");
+		l.on = false;
+		sr::plain(l, a);
+		check(!l.on, "  turned off: stays off");
+	}
+
+	// Work spread over threads (host/side_by_side.hpp): done whole when some can't be started, or a piece throws
+	void thread_tests()
+	{
+		std::vector<int> done(20);
+		std::atomic<int> asked { 0 };
+		hifi::side_by_side(done.size(), 3, [&](size_t i) { done[i]++; if (i == 5) throw std::bad_alloc(); },
+			[&](auto &&work) {
+				if (asked++ != 0)
+					throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+				return std::thread(work);
+			});
+		bool once = true;
+		for (int d : done)
+			once = once && d == 1;
+		check(once && asked >= 2, "side by side: every piece done once though two of three threads didn't start and a piece threw");
 	}
 }
 
@@ -164,6 +220,8 @@ int main()
 {
 	std::setvbuf(stdout, nullptr, _IONBF, 0);
 	scheduler_tests();
+	plain_tests();
+	thread_tests();
 
 	ID3D12Debug *debug = nullptr;
 	if (SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&debug))))
@@ -453,6 +511,11 @@ int main()
 		foggy.fog[1] = 0.5f;
 		const sides g = draw(shadow, plain, foggy);
 		check(std::fabs(g.px[0][1] - 0.5f) < 0.01f && g.px[0][0] < 0.01f, "past the fog's end, the fog");
+		// (30 of the game's weather records, all zone 32's, have a fog that ends before it starts: none, to the zone pass)
+		foggy.fog_start = 207.8f;
+		foggy.fog_end = 0.0f;
+		const sides h = draw(shadow, plain, foggy);
+		check(wall_of(&h.px[0][(N / 2 * N + N / 2) * 4]) == 0, "a fog that ends before it starts is none: the wall");
 	}
 	uint32_t n = messages(info);
 	check(n == 0, "the debug layer: nothing (" + std::to_string(n) + (n != 0 ? ": " + first_message : std::string()) + ")");
