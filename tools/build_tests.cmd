@@ -1,6 +1,6 @@
 @echo off
 rem Builds chosen offline tests only, after "build.cmd quick" (which builds the engine they link): the names of build.cmd's
-rem test blocks to build, any of grass zoneinject charinject modelactor charsdata charmodel zoneview surroundings actorsdraw engine (the render engine they link). "build.cmd" builds them all; this is for iterating on one.
+rem test blocks to build, any of grass zoneinject charinject modelactor charsdata charmodel zoneview surroundings actorsdraw motion motionplay engine (the render engine they link). "build.cmd" builds them all; this is for iterating on one.
 setlocal
 cd /d "%~dp0.."
 set "VSDIR="
@@ -18,9 +18,12 @@ if defined SDKINC (
 )
 if not exist build\test mkdir build\test
 rem (each test its own objects: several of these may run side by side)
-for %%d in (charinject charsdata charmodel zoneview surroundings actorsdraw) do if not exist build\test\%%d mkdir build\test\%%d
+for %%d in (charinject charsdata charmodel zoneview surroundings actorsdraw motion motionplay) do if not exist build\test\%%d mkdir build\test\%%d
 set "PACK_CHARS=src\pack\stream.cpp src\pack\pack.cpp src\pack\validate.cpp src\pack\hash.cpp src\pack\pack_write.cpp src\pack\bc2.cpp src\chars\charpack.cpp"
 set "CHARS=src\game\charslot.cpp src\chars\marks.cpp src\game\charmodel.cpp src\chars\charframe.cpp src\chars\cache.cpp src\chars\os2.cpp src\chars\tex.cpp"
+
+rem (the character motion solver, no game or graphics code: docs\character-motion.md)
+set "MOTION=src\motion\skeleton.cpp src\motion\bodies.cpp src\motion\solver.cpp"
 
 :next
 if "%~1"=="" exit /b 0
@@ -64,6 +67,16 @@ if /i "%~1"=="surroundings" (
     tests\surroundings_test.cpp src\render\surroundings.cpp src\zone\zoneshadow.cpp src\zone\zone_gpu.cpp src\bake\zonemesh.cpp src\bake\dat.cpp src\bake\dat_core.cpp src\game\game.cpp ^
     /Fo"build\test\surroundings\\" /Fe"build\surroundings_test.exe" /link /NOLOGO user32.lib d3d12.lib dxgi.lib || exit /b 1
   echo Built build\surroundings_test.exe
+)
+if /i "%~1"=="motion" (
+  cl /nologo /MP /std:c++20 /O2 /MT /EHsc /W4 /permissive- /utf-8 /DWIN32_LEAN_AND_MEAN /DNOMINMAX /DNDEBUG ^
+    tests\motion_test.cpp %MOTION% /Fo"build\test\motion\\" /Fe"build\motion_test.exe" /link /NOLOGO || exit /b 1
+  echo Built build\motion_test.exe
+)
+if /i "%~1"=="motionplay" (
+  cl /nologo /MP /std:c++20 /O2 /MT /EHsc /W4 /permissive- /utf-8 /DWIN32_LEAN_AND_MEAN /DNOMINMAX /DNDEBUG ^
+    tests\motion_play.cpp %MOTION% /Fo"build\test\motionplay\\" /Fe"build\motion_play.exe" /link /NOLOGO || exit /b 1
+  echo Built build\motion_play.exe
 )
 if /i "%~1"=="actorsdraw" (
   cl /nologo /MP /std:c++20 /O2 /MT /EHa /W4 /permissive- /utf-8 /DWIN32_LEAN_AND_MEAN /DNOMINMAX /DNDEBUG /D_CRT_SECURE_NO_WARNINGS /I src\render ^

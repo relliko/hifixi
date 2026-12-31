@@ -1,0 +1,44 @@
+#pragma once
+
+// The seven player bodies (docs/character-motion.md; male and female Tarutaru share one): which bones are the legs, the
+// spine, the loose parts, and how far the knees bend. Numbers from the game's own files:
+// research/motion-demo/bodies.py. Every knee turns about its parent's z only, in every motion checked.
+
+#include "skeleton.hpp"
+
+namespace hifi::motion
+{
+	struct leg
+	{
+		uint8_t hip = 0, knee[2] = {}, knees = 0, ankle = 0, toe = 0; // knees: hinges, 2 or 1 (knee[0] alone then)
+		float length = 0.0f;                                          // hip to ankle, straight, unscaled
+	};
+
+	enum class part : uint8_t { tail, cloth, hair };
+
+	// A row of bones on springs. Each bone turns toward its spring's point: the next bone's place; the last one's is bone
+	// `end`'s when it has one, else made up, tip yalms on: the way it comes from its parent, or straight down from it in
+	// the rest pose (hang: a flap of one bone at the waist)
+	struct chain
+	{
+		part kind = part::cloth;
+		uint8_t bone[8] = {}, count = 0, end = 0;
+		bool hang = false;
+		float tip = 0.0f, stiff = 0.0f, drag = 0.0f, gravity = 0.0f, radius = 0.0f, limit_deg = 0.0f, push = 0.0f;
+	};
+
+	struct body
+	{
+		const char *name = "";
+		leg legs[2];                                     // attachment slots 9 and 8's
+		uint8_t chest = 0, neck = 0, head = 0;           // slots 7 and 3's, and the neck's child
+		float knee_max = 0.0f;                           // radians from the rest pose
+		chain chains[12];
+		uint32_t chain_count = 0;
+	};
+
+	constexpr uint8_t kHips = 1, kTorso = 2; // (every body's: moved, and leant, with all that hangs from them)
+
+	// False: not a player's body
+	bool find_body(const skeleton &s, body &out);
+}
