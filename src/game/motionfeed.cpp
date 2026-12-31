@@ -26,6 +26,8 @@ namespace hifi::game::motionfeed
 		constexpr double kMostStep = 0.1;    // (one the game held still for longer goes on from where it was)
 		constexpr float kJump = 3.0f;        // yalms in one step: moved there, not walked
 		constexpr float kBlendMove = 60.0f / 16.0f, kBlendSwing = 60.0f / 12.0f, kLetGo = 5.0f; // (a second; the game's blends)
+		constexpr float kFade = 5.0f;        // (how fast a character's correction comes and goes, a second)
+		constexpr double kMostFade = 0.05;   // (seconds of that in one frame, however long it was)
 		constexpr float kSettle = 4.0f;      // (how fast the far limit follows the crowd, a second)
 		constexpr uint32_t kMostKnown = 256; // (characters remembered)
 		constexpr uint32_t kSkeletons = 64;
@@ -50,8 +52,9 @@ namespace hifi::game::motionfeed
 			double at = 0;          // when it was last solved
 			bool solved = false;    // out is of raw (else raw is as it was left)
 			float root[3] = {}, velocity[3] = {};
-			float moving = 0, swing = 0, swing_legs = 0, live = 1;
+			float moving = 0, swing = 0, swing_legs = 0, live = 1, body = 1;
 			bool fighting = false, begun = false;
+			bool paced = false;     // velocity is known (two places of it seen)
 		};
 		struct one
 		{
@@ -60,8 +63,10 @@ namespace hifi::game::motionfeed
 			uint32_t seq = 0;       // the frame it was last drawn in
 			double seen = 0;
 			float distance = 0;
-			bool chosen = false;
-			std::unique_ptr<kept> k; // (while it's adjusted)
+			bool chosen = false;     // among the nearest
+			bool held = false;       // one of the kMost adjusted: till its correction has faded out
+			float strength = 0;      // how much of its correction it has
+			std::unique_ptr<kept> k; // (while it's held)
 		};
 
 		// What's read of the game for one character
@@ -76,7 +81,7 @@ namespace hifi::game::motionfeed
 		{
 			bool on = false, camera = false;
 			uintptr_t player = 0;
-			uint32_t seq = 0, adjusted = 0, zone = 0;
+			uint32_t seq = 0, adjusted = 0, held = 0, zone = 0; // (held: how many are)
 			uint32_t left = 0, last_left = 0; // (of those, the ones the solver left as the game had them)
 			float eye[3] = {}, far_at = kFar;
 			double now = 0, last = 0, tick = 0;
@@ -260,6 +265,33 @@ namespace hifi::game::motionfeed
 
 		float ease(float x, float to, float step) { return x + std::clamp(to - x, -step, step); }
 
+		// Drawn lately, or in the last frame however long that was
+		bool in_view(const one &o) { return o.seen >= g.last || g.now - o.seen <= kGone; }
+		void hold(one &o)
+		{
+			g.held += !o.held;
+			o.held = true;
+		}
+		void let_go(one &o)
+		{
+			g.held -= o.held;
+			o.held = false;
+			o.strength = 0;
+			o.k.reset();
+		}
+		// So much of the way from the game's pose to the corrected one
+		void corrected(const kept &k, float strength, bone *bones, uint32_t count)
+		{
+			if (strength >= 1.0f)
+			{
+				std::memcpy(bones, k.out, size_t(count) * sizeof(bone));
+				return;
+			}
+			for (uint32_t i = 0; i < count; ++i)
+				for (int c = 0; c < 12; ++c)
+					bones[i].m[c] = k.raw[i].m[c] + (k.out[i].m[c] - k.raw[i].m[c]) * strength;
+		}
+
 		bool run(uintptr_t actor, uintptr_t node, uintptr_t sk2, uintptr_t matrix, bone *bones, uint32_t count, uint32_t seq)
 		{
 			uint32_t handle = 0, header = 0;
@@ -292,25 +324,31 @@ namespace hifi::game::motionfeed
 			{
 				if (g.known.size() >= kMostKnown)
 					return false;
-				uint32_t chosen = 0;
-				for (const one &o : g.known)
-					chosen += o.chosen;
 				g.known.emplace_back();
 				c = &g.known.back();
 				c->actor = actor, c->skeleton = sk->id;
-				c->chosen = chosen < kMost;
+				c->seen = -1e9;
 			}
 			const bool again = c->seq == seq && c->k != nullptr;
 			const double unseen = g.now - c->seen;
+			const bool there = in_view(*c); // (before this draw)
 			c->seq = seq, c->seen = g.now, c->distance = distance;
 			const bool you = actor == g.player;
 			const float close = g.far_at * (kNear / kFar);
 			const float weight = you ? 1.0f : std::clamp((g.far_at - distance) / (g.far_at - close), 0.0f, 1.0f);
-			if (!c->chosen || weight <= 0.0f || (!again && g.adjusted >= kMost))
+			// (just come into view, not a long frame: all of its correction at once, there's nothing on the screen for it to jump from. After that
+			// it comes and goes over some frames, whatever the crowd does)
+			if (!there)
 			{
-				c->k.reset();
-				return false;
+				let_go(*c);
+				c->chosen = you || g.held < kMost;
+				if (c->chosen && weight > 0.0f)
+					hold(*c), c->strength = weight;
 			}
+			else
+				c->strength = ease(c->strength, c->held && c->chosen ? weight : 0.0f, float(std::min(unseen, kMostFade)) * kFade);
+			if (!c->held || c->strength <= 0.0f)
+				return false; // (its place given to another at the next begin)
 			if (c->k == nullptr)
 				c->k = std::make_unique<kept>();
 			kept &k = *c->k;
@@ -322,7 +360,7 @@ namespace hifi::game::motionfeed
 			if (k.begun && (again || unseen <= kGone) && std::memcmp(k.raw, bones, bytes) == 0)
 			{
 				if (k.solved)
-					std::memcpy(bones, k.out, bytes);
+					corrected(k, c->strength, bones, count);
 				return k.solved;
 			}
 
@@ -334,12 +372,13 @@ namespace hifi::game::motionfeed
 			const float moved[3] = { root[0] - k.root[0], root[1] - k.root[1], root[2] - k.root[2] };
 			const float gone = std::sqrt(moved[0] * moved[0] + moved[1] * moved[1] + moved[2] * moved[2]);
 			if (fresh || gone > kJump)
-				k.velocity[0] = k.velocity[1] = k.velocity[2] = 0;
+				k.velocity[0] = k.velocity[1] = k.velocity[2] = 0, k.paced = false; // (it may be in full run: known from its next place)
 			else if (dt > 1e-5)
 			{
 				// (others' places come from the server in steps, eased by the game: evened out a little more. Along the ground:
 				// what a stair or a slope adds isn't speed to lean into)
-				const float share = you ? 1.0f : 1.0f - std::exp(-float(dt) / 0.1f);
+				const float share = you || !k.paced ? 1.0f : 1.0f - std::exp(-float(dt) / 0.1f);
+				k.paced = true;
 				k.velocity[0] += (moved[0] / float(dt) - k.velocity[0]) * share;
 				k.velocity[2] += (moved[2] / float(dt) - k.velocity[2]) * share;
 			}
@@ -353,13 +392,16 @@ namespace hifi::game::motionfeed
 			const bool whole = f.whole == 0 || moves(f.whole) || stands(f.whole) || swing_whole; // (no emote, no weapon skill)
 			const bool upright = std::fabs(m[4]) + std::fabs(m[6]) < 0.02f * up && m[5] > 0;
 			const float to_move = moves(f.family) ? 1.0f : 0.0f, to_swing = swing ? 1.0f : 0.0f, to_whole = swing_whole ? 1.0f : 0.0f;
+			// (a rider sits on a mount that's drawn as the game has it: the body neither leans nor turns by itself)
+			const float to_body = f.linked == 0 ? 1.0f : 0.0f;
 			const float to_live = (f.family & 0xFFFFFF) == dead ? 0.0f : 1.0f;
 			if (fresh)
-				k.moving = to_move, k.swing = to_swing, k.swing_legs = to_whole, k.live = to_live;
+				k.moving = to_move, k.swing = to_swing, k.swing_legs = to_whole, k.live = to_live, k.body = to_body;
 			k.moving = ease(k.moving, to_move, step * kBlendMove);
 			k.swing = ease(k.swing, to_swing, step * kBlendSwing);
 			k.swing_legs = ease(k.swing_legs, to_whole, step * kBlendSwing);
 			k.live = ease(k.live, to_live, step * kLetGo);
+			k.body = ease(k.body, to_body, step * kLetGo);
 			if (fights(f.family))
 				k.fighting = true;
 			else if ((f.family & 0xFFFFFF) == name("idl") || (f.family & 0xFFFFFF) == name("wlk"))
@@ -370,6 +412,8 @@ namespace hifi::game::motionfeed
 			std::memcpy(k.raw, bones, bytes);
 			std::memcpy(in.root, root, 12);
 			std::memcpy(in.velocity, k.velocity, 12);
+			in.paced = k.paced;
+			in.walks = known_move ? moves(f.family) : -1;
 			in.yaw = std::atan2(-m[2], m[0]);
 			in.moving = k.moving, in.swing = k.swing, in.swing_legs = k.swing_legs;
 			in.fighting = k.fighting;
@@ -381,8 +425,9 @@ namespace hifi::game::motionfeed
 			if (in.look)
 				std::memcpy(in.target, f.look, 12);
 			in.ground = g.made != nullptr ? g.made : g.ground != nullptr && g.ground->zone() != 0 ? g.ground.get() : nullptr;
-			in.weight = weight * k.live;
+			in.weight = k.live;
 			in.dt = double(step);
+			in.body = k.body;
 			const int did = solve(k.s, in, mo::options(), k.out);
 			k.begun = true;
 			k.solved = did == 1;
@@ -393,7 +438,7 @@ namespace hifi::game::motionfeed
 				k.s = mo::state();
 			}
 			if (k.solved)
-				std::memcpy(bones, k.out, bytes);
+				corrected(k, c->strength, bones, count);
 			return k.solved;
 		}
 
@@ -401,7 +446,7 @@ namespace hifi::game::motionfeed
 		{
 			g.known.clear();
 			g.skeletons.clear();
-			g.adjusted = g.last_adjusted = g.left = g.last_left = 0;
+			g.adjusted = g.last_adjusted = g.left = g.last_left = g.held = 0;
 			g.camera = false;
 			g.far_at = kFar;
 			g.spent = 0;
@@ -418,7 +463,7 @@ namespace hifi::game::motionfeed
 		if (on)
 			g.ground = std::make_unique<mo::ground>();
 		else
-			g.ground.reset(); // (its thread ends: within a few milliseconds, also while it reads)
+			g.ground.reset(); // (its thread ended, raised for that: tens of milliseconds at most measured, also while it reads)
 	}
 
 	bool on() { return g.on; }
@@ -430,6 +475,7 @@ namespace hifi::game::motionfeed
 		{
 			g.known.clear();
 			g.skeletons.clear();
+			g.held = 0;
 		}
 		g.zone = zone;
 		if (g.ground != nullptr)
@@ -451,15 +497,20 @@ namespace hifi::game::motionfeed
 		g.last = g.now;
 		g.now = seconds();
 		g.camera = view_proj != nullptr && eye_of(view_proj, g.eye);
-		g.known.erase(std::remove_if(g.known.begin(), g.known.end(), [](const one &o) { return g.now - o.seen > kForget; }), g.known.end());
+		for (one &o : g.known) // (first: a place forgotten with its character would never be free again)
+			if (!in_view(o) || o.strength <= 0.0f)
+				let_go(o);
+		g.known.erase(std::remove_if(g.known.begin(), g.known.end(), [](const one &o) { return g.now - o.seen > kForget && !in_view(o); }), g.known.end());
 		// you first, then the nearest: as many as are adjusted. With more than that about, the distance they fade out at
-		// comes in to where the first one left out stands, so nobody's feet jump when the crowd changes
+		// comes in to where the first one left out stands. One that nearer ones have pushed out keeps its place among the
+		// adjusted till it has faded out, and theirs wait for it: nobody's feet jump when the crowd changes, and there are
+		// never more of them to work out (but for you, who never wait)
 		static one *order[kMostKnown];
 		size_t about = 0;
 		for (one &o : g.known)
 		{
 			o.chosen = false;
-			if (g.now - o.seen <= kGone && (o.actor == g.player || o.distance < kFar))
+			if (in_view(o) && (o.actor == g.player || o.distance < kFar))
 				order[about++] = &o;
 		}
 		std::sort(order, order + about, [](const one *a, const one *b) {
@@ -467,7 +518,11 @@ namespace hifi::game::motionfeed
 			return x != y ? x : a->distance < b->distance;
 		});
 		for (size_t i = 0; i < about && i < kMost; ++i)
+		{
 			order[i]->chosen = true;
+			if (g.held < kMost || order[i]->actor == g.player)
+				hold(*order[i]);
+		}
 		const float to = about > kMost ? std::max(1.0f, order[kMost]->distance) : kFar;
 		g.far_at += (to - g.far_at) * (1.0f - std::exp(-float(std::clamp(g.now - g.last, 0.0, 1.0)) * kSettle));
 	}

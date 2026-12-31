@@ -95,6 +95,7 @@ If anything is missing or a number isn't finite, the character is drawn exactly 
 - Steps are lengthened to match the real speed. The amount is worked out for each motion from its own stride. The
   demo's 25% and 39% are the Mithra's.
 - On a stop, each foot decides once: near its place it stays, otherwise it goes straight there. No extra settling steps.
+  The stop is taken from the movement playing, as the game lets others glide on for a while after they stop walking.
 - The hips lower so both feet reach, between 42 cm down and 14 cm up for the Mithra, scaled by leg length for others.
 - On ground steeper than 25 degrees (all of it from 32) the hips go further down for a planted foot ahead of the body
   that its leg can't reach, and faster once the character stands. The demo had no ground that steep.
@@ -122,11 +123,15 @@ The witch hat's bending tip in the demo used joints the game doesn't have, made 
 
 - Player bodies only: seven skeletons (male and female Tarutaru share one), recognised by the skeleton itself.
 - Everything within 25 yalms of the camera, fading to the game's pose at 35, at most 24 characters, you first and then
-  the nearest. With more than 24 about, the distance they fade out at comes in to where the 25th stands.
+  the nearest. With more than 24 about, the distance they fade out at comes in to where the 25th stands. One pushed out
+  by nearer ones keeps its place until it has faded out (a fifth of a second), and the newcomer waits for it, so nobody
+  jumps and there are never more than 24 to work out (25 for a moment when you come into view yourself).
 - **Left to the game**, with a short fade: riding, sitting, lying down, fishing, crafting, cutscenes, and anything not
   on the walkable ground, such as ships, lifts and jumps. The sign of that last one is feet more than 35 cm from the
   ground found under them.
-- Loose parts and the head keep working where only the feet have to stop.
+- Loose parts and the head keep working where only the feet have to stop. A rider's body stays the game's too: the mount
+  is drawn as the game has it, and a body leaning or turning by itself comes off the saddle.
+- Someone first seen in full run has no known speed until the next frame: nothing leans until then.
 - Bones the game shrinks to nothing (hair and ears under a hat) stay so, and the rest is corrected all the same.
 - An emote or a weapon skill keeps its own head too.
 - A run that gets nowhere (against a wall) has the animation's own feet after a tenth of a second.

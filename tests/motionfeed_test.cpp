@@ -653,6 +653,297 @@ namespace
 		check(took[300] < 0.5, "40 characters, 24 of them adjusted: " + num(took[300], 3) + " ms a frame (1 in 100 over " + num(took[594], 3) + ")");
 		check(mf::test::get().faults == 1, "no fault in all of this but the one without memory");
 	}
+	// ---- what the review of 2026-12-31 found
+	struct level_at : mo::surface
+	{
+		float y0 = 0;
+		explicit level_at(float y) : y0(y) {}
+		bool at(const float *, float &y, float n[3]) const override { y = y0, n[0] = n[2] = 0, n[1] = -1; return true; }
+	};
+	bool runs(const recording &r, uint32_t i) { return std::hypot(r.step(i)[5], r.step(i)[7]) > 0.05f; }
+	void moves_as(actor &a, bool run) { a.family(run ? "run?" : "idl?"), a.motions(run ? "run0" : "idl0", run ? "run1" : "idl1"); }
+	void turn_about_root(actor &a, float yaw)
+	{
+		const float c = std::cos(yaw), s = std::sin(yaw), o[3] = { a.matrix[12], a.matrix[13], a.matrix[14] };
+		const auto turn = [&](float *v) { const float x = v[0], z = v[2]; v[0] = x * c + z * s, v[2] = -x * s + z * c; };
+		for (int k = 0; k < 3; ++k)
+			turn(a.matrix + k * 4);
+		for (mo::bone &b : a.pose)
+		{
+			for (int k = 0; k < 3; ++k)
+				turn(b.m + k * 3), b.m[9 + k] -= o[k];
+			turn(b.m + 9);
+			for (int k = 0; k < 3; ++k)
+				b.m[9 + k] += o[k];
+		}
+	}
+
+	// A rider sits on a mount drawn as the game has it: turning and setting off, its body stays with the mount's
+	void test_rider()
+	{
+		const slope hill;
+		actor a, mount;
+		afresh(&hill);
+		put(a.a.data(), 0x768, addr(mount.a.data()));
+		mf::set_player(uintptr_t(a.a.data()));
+		double turn = 0, shift = 0, lean = 0, tail = 0;
+		float yaw = 0, along = 0;
+		for (int i = 0; i < 180; ++i)
+		{
+			frame();
+			yaw += i > 30 && i < 100 ? 180 / 57.29578f / 60 : 0.0f;
+			along += i >= 120 ? 9.0f / 60 : 0.0f;
+			const float d[3] = { along, 0, 0 };
+			a.at(standing, uint32_t(i) * 2, d);
+			turn_about_root(a, yaw);
+			a.draw();
+			turn = std::max<double>(turn, angle(a.out[mo::kHips], a.pose[mo::kHips]));
+			lean = std::max<double>(lean, angle(a.out[mo::kTorso], a.pose[mo::kTorso]));
+			shift = std::max<double>(shift, apart(a.out[mo::kHips], a.pose[mo::kHips]));
+			tail = std::max(tail, a.tail());
+		}
+		check(turn < 0.5 && lean < 0.5 && shift < 0.005, "a rider turning and setting off: the hips " + num(turn, 1) + " degrees and " + num(shift * 100, 1) + " cm from the game's, the torso " + num(lean, 1) + " degrees");
+		check(tail > 2, "  and the tail still swings (" + num(tail, 1) + " degrees)");
+	}
+
+	// Getting on and off in the middle of a turn: the body's own turn and lean go and come over some frames
+	void test_mounting()
+	{
+		const slope hill;
+		for (const bool on : { true, false })
+		{
+			actor a, mount;
+			afresh(&hill);
+			mf::set_player(uintptr_t(a.a.data()));
+			double jump = 0, own[2] = {};
+			mo::bone was = {};
+			for (int i = 0; i < 120; ++i)
+			{
+				frame();
+				put(a.a.data(), 0x768, (i >= 60) == on ? addr(mount.a.data()) : 0u);
+				a.at(standing, uint32_t(i) * 2);
+				turn_about_root(a, i > 20 ? float(i - 20) * 180 / 57.29578f / 60 : 0.0f);
+				a.draw();
+				const mo::bone off = local(a.out[mo::kTorso], a.pose[mo::kTorso]);
+				if (i > 50)
+					jump = std::max<double>(jump, angle(off, was));
+				was = off;
+				if (i == 59 || i == 119)
+					own[i == 119] = angle(a.out[mo::kTorso], a.pose[mo::kTorso]);
+			}
+			check(jump < 3 && own[on ? 0 : 1] > 10 && own[on ? 1 : 0] < 0.5, std::string("getting ") + (on ? "on" : "off") + " in a turn: the torso's correction changes by " + num(jump, 1) + " degrees in a frame at most (" + num(own[0], 1) + " before, " + num(own[1], 1) + " after)");
+		}
+	}
+
+	// A crowd, the furthest drawn first, and one long frame: the nearest keep their correction, nobody else gets it
+	void test_crowd_long_frame()
+	{
+		const slope hill;
+		afresh(&hill);
+		std::vector<std::unique_ptr<actor>> all;
+		for (int k = 0; k < 48; ++k)
+			all.push_back(std::make_unique<actor>());
+		int lost = 0, got = 0;
+		for (int i = 0; i < 150; ++i)
+		{
+			frame(i == 120 ? 0.26 : 1.0 / 60);
+			for (int k = 47; k >= 0; --k)
+			{
+				const float d[3] = { 5.0f + float(k) * 0.35f - standing.step(0)[1], 0, 0 };
+				all[size_t(k)]->at(standing, uint32_t(i) * 2, d);
+				const bool did = all[size_t(k)]->draw();
+				if (i >= 120)
+					lost += k < 23 && !did, got += k > 24 && did;
+			}
+		}
+		check(lost == 0 && got == 0, "48 characters and a frame of 0.26 s: the nearest lost their correction " + std::to_string(lost) + " times, the others got one " + std::to_string(got) + " times");
+	}
+
+	// Nearer characters coming into view: nobody's correction comes or goes in one frame, and never more than kMost at once
+	void test_crowd()
+	{
+		const slope hill;
+		const char *const what[4] = { "24 nearer ones at once", "one nearer every frame", "one nearer every second frame", "48 at first sight, the furthest drawn first" };
+		for (int kind = 0; kind < 4; ++kind)
+		{
+			afresh(&hill);
+			std::vector<std::unique_ptr<actor>> all;
+			for (int k = 0; k < 48; ++k)
+				all.push_back(std::make_unique<actor>());
+			std::vector<std::vector<float>> was(48);
+			double jump = 0;
+			uint32_t most = 0;
+			const int turn = kind == 3 ? 0 : 120;
+			for (int i = 0; i < turn + 120; ++i)
+			{
+				frame();
+				const int more = i < turn ? 0 : kind == 0 || kind == 3 ? 24 : std::min(24, (i - turn) / kind + 1);
+				for (int k = 0; k < 24 + more; ++k)
+				{
+					const float x = kind == 3 ? 22.0f - float(k) * 0.35f : k < 24 ? 12.0f + float(k) * 0.3f : 5.0f + float(k - 24) * 0.25f;
+					const float d[3] = { x - standing.step(0)[1], 0, 0 };
+					actor &a = *all[size_t(k)];
+					a.at(standing, uint32_t(i) * 2, d);
+					a.draw();
+					std::vector<float> off;
+					for (size_t b = 0; b < a.out.size(); ++b)
+						for (int c = 9; c < 12; ++c)
+							off.push_back(b == 65 ? 0.0f : a.out[b].m[c] - a.pose[b].m[c]);
+					for (size_t b = 0; !was[size_t(k)].empty() && b < off.size(); b += 3)
+						jump = std::max<double>(jump, std::hypot(off[b] - was[size_t(k)][b], off[b + 1] - was[size_t(k)][b + 1], off[b + 2] - was[size_t(k)][b + 2]));
+					was[size_t(k)] = std::move(off);
+				}
+				most = std::max(most, mf::test::get().adjusted);
+			}
+			int near_ones = 0, far_ones = 0;
+			for (int k = 0; k < 48; ++k)
+				((k >= 24) ? near_ones : far_ones) += all[size_t(k)]->foot() > 0.02;
+			check(jump < 0.04, std::string(what[kind]) + ": a bone's correction changes by " + num(jump * 100, 1) + " cm in a frame at most");
+			check(most <= mf::kMost && near_ones >= 18 && far_ones == 0, "  " + std::to_string(most) + " corrected at once at most, in the end " + std::to_string(near_ones) + " of the nearer and " + std::to_string(far_ones) + " of the others");
+		}
+	}
+
+	// Everyone forgotten in one frame of three seconds: their places are free again
+	void test_long_frame()
+	{
+		const slope hill;
+		afresh(&hill);
+		std::vector<std::unique_ptr<actor>> all;
+		for (int k = 0; k < 48; ++k)
+			all.push_back(std::make_unique<actor>());
+		int did = 0;
+		for (int i = 0; i < 61; ++i)
+		{
+			frame(i == 30 ? 3.0 : 1.0 / 60);
+			for (int k = i < 30 ? 0 : 24; k < (i < 30 ? 24 : 48); ++k)
+			{
+				const float d[3] = { 5.0f + float(k % 24) * 0.5f - standing.step(0)[1], 0, 0 };
+				all[size_t(k)]->at(standing, uint32_t(i) * 2, d);
+				const bool done = all[size_t(k)]->draw();
+				did += i == 60 && done;
+			}
+		}
+		check(did == 24, "24 characters, a frame of three seconds, 24 others: " + std::to_string(did) + " of those corrected");
+	}
+
+	// Someone in full run who comes into view, or a long frame: no start from standing in it
+	void test_seen_running()
+	{
+		uint32_t start = 1;
+		while (start < walking.steps && !(runs(walking, start) && !runs(walking, start - 1)))
+			start++;
+		const uint32_t at = start + 81; // (in full run, straight on)
+		const level_at flat(walking.step(0)[2]);
+		for (const bool you : { true, false })
+			for (const int how : { 0, 1, 2 }) // (undrawn for a third of a second; one long frame; never seen before)
+			{
+				std::vector<std::vector<mo::bone>> whole;
+				double torso = 0, head = 0;
+				for (const bool gap : { false, true })
+				{
+					actor a;
+					afresh(&flat);
+					if (you)
+						mf::set_player(uintptr_t(a.a.data()));
+					size_t n = 0;
+					for (uint32_t i = 0; i < at + 60; i += 2, ++n)
+					{
+						for (int k = 0; k < 3; ++k)
+							eye[k] = walking.step(i)[1 + k] - (k == 1 ? 2.0f : 0.0f);
+						frame(gap && how == 1 && i / 2 == at / 2 ? 0.26 : 1.0 / 60);
+						a.at(walking, i);
+						moves_as(a, runs(walking, i));
+						if (!gap || how == 1 || (how == 0 ? i + 40 < at || i >= at : i >= at))
+							a.draw();
+						if (!gap)
+							whole.push_back(a.out);
+						else if (i >= at)
+						{
+							torso = std::max<double>(torso, angle(a.out[mo::kTorso], whole[n][mo::kTorso]));
+							head = std::max<double>(head, apart(a.out[mithra.b.head], whole[n][mithra.b.head]));
+						}
+					}
+				}
+				check(torso < 2 && head < 0.03, std::string(you ? "you" : "someone") + " in full run, " + (how == 0 ? "back in view" : how == 1 ? "after a frame of 0.26 s" : "first seen") + ": the torso " + num(torso, 1) + " degrees and the head " + num(head * 100, 1) + " cm from the run never interrupted");
+			}
+		eye[0] = 0, eye[1] = -2, eye[2] = 0;
+	}
+
+	// Someone else stopping: each foot goes to its place once. Their root stops at once, or glides out as the game eases
+	// others' places (an eighth of what's left each tick; idle is picked under 0.01 yalms a frame)
+	void test_others_stop()
+	{
+		static body_data bodies[7];
+		for (const bool eased : { false, true })
+		{
+			int stops = 0, again = 0;
+			double most = 0;
+			std::string where;
+			for (int w = 0; w < 7; ++w)
+			{
+				bodies[w].load(sk2(kBodies[w].rel));
+				recording r;
+				if (!r.load(kRecordings + "in_" + kBodies[w].name + "_run.bin"))
+					continue;
+				const level_at flat(r.step(0)[2]);
+				for (uint32_t stop = 120; stop < r.steps; stop += 2)
+				{
+					if (!runs(r, stop - 2) || runs(r, stop))
+						continue;
+					const uint32_t end = std::min(r.steps, stop + 150);
+					const float speed = std::hypot(r.step(stop - 2)[5], r.step(stop - 2)[7]), way = std::atan2(-r.step(stop - 2)[7], r.step(stop - 2)[5]);
+					// (how far the eased root is from the recording's at each step: behind before the stop, on past it after)
+					std::vector<float> off(r.steps + 2, 0.0f);
+					if (eased)
+					{
+						float on = 0, behind = 0;
+						for (uint32_t i = stop + 2; i < end; i += 2)
+							off[i] = on += 0.01f * std::exp(-0.1335f * float(i - stop) / 2);
+						for (uint32_t n = 1; stop >= 2 * n; ++n)
+							off[stop - 2 * n] = behind += speed / 60 - std::min(speed / 60, 0.01f * std::exp(0.1335f * float(n - 1)));
+					}
+					actor a;
+					a.body = &bodies[w];
+					put(a.node.data(), 0xC, addr(&bodies[w].handle));
+					afresh(&flat);
+					std::vector<mo::bone> was;
+					int still[2] = {};
+					bool second[2] = {};
+					double moved[2] = {};
+					for (uint32_t i = 0; i < end; i += 2)
+					{
+						const float d[3] = { off[i] * std::cos(way), 0, -off[i] * std::sin(way) };
+						for (int k = 0; k < 3; ++k)
+							eye[k] = r.step(i)[1 + k] + d[k] - (k == 1 ? 2.0f : 0.0f);
+						frame();
+						a.at(r, i, d);
+						moves_as(a, i < stop && runs(r, i));
+						a.draw();
+						for (int k = 0; k < 2 && i > stop; ++k)
+						{
+							const uint32_t b = bodies[w].b.legs[k].ankle;
+							const double m = std::hypot(a.out[b].m[9] - was[b].m[9], a.out[b].m[11] - was[b].m[11]);
+							// (rested: still, and its toe on the ground; in the air it may only be going as fast as the place glides)
+							const bool down = r.step(i)[2] - a.out[bodies[w].b.legs[k].toe].m[10] < bodies[w].b.toe_height + 0.03f;
+							if (m < 0.003 && down && !second[k])
+								still[k]++;
+							else if (second[k] || still[k] >= 3)
+								second[k] = true, moved[k] += m;
+							else
+								still[k] = 0;
+						}
+						was = a.out;
+					}
+					const double m = std::max(moved[0], moved[1]);
+					stops++, again += m > 0.05, most = std::max(most, m);
+					if (m > 0.05)
+						where += std::string(" ") + kBodies[w].name + " at " + num(stop / 120.0, 1) + " s: " + num(m * 100, 0) + " cm;";
+				}
+			}
+			check(stops >= 14 && again == 0, std::string("someone else stopping, ") + (eased ? "their place easing out" : "at once") + ": " + std::to_string(again) + " of " + std::to_string(stops) + " stops with a foot moved again after it rested (" + num(most * 100, 1) + " cm at most)" + where);
+		}
+		eye[0] = 0, eye[1] = -2, eye[2] = 0;
+	}
 }
 
 int main()
@@ -678,6 +969,13 @@ int main()
 	test_doing();
 	test_walk();
 	test_who();
+	test_rider();
+	test_mounting();
+	test_crowd_long_frame();
+	test_crowd();
+	test_long_frame();
+	test_seen_running();
+	test_others_stop();
 	test_states();
 	test_zones();
 	test_time();

@@ -184,6 +184,10 @@ Shader and PSO creation:
   logs each ("pipelines made at a draw"). A new pipeline goes in its renderer's `make_pipelines`: charinject_test and
   zoneinject_test fail when a draw had to make one. World FX's own pipelines (grass_render.cpp) and the surroundings'
   two small ones are still made at the draw.
+- `src/motion/ground.cpp`: a thread that reads a zone's collision for the character motion; no D3D12 call. Below normal,
+  joined on the game's thread in `stop()` (motion turned off, the plugin's unload), so raised above normal first, as
+  memwatch's and the pack streamer's: without that, with every core busy, the join took seconds and more
+  (ground_test, "the processors busy").
 - `src/host/shadermeter.hpp`: how far all of those and World FX's are, for the bar (`draw_loading`, src/plugin/main.cpp).
 - `src/d3d8/compile.cpp:1-10, 316-324`: our d3d8.dll keeps every shader key met in `keys.bin` and compiles missing
   ones on up to 4 below-normal worker threads at device creation (`src/d3d8/device.cpp:233`). A shipped cache covers

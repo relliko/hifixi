@@ -353,6 +353,42 @@ namespace
 		}
 		check(call < 0.004, "asking for zones holds the game " + num(call * 1000) + " ms at most");
 	}
+
+	// Stopped while it reads and every processor it may use is busy: its thread, below normal, still ends soon (two
+	// processors of this program's own, not the whole PC)
+	void test_busy_stop()
+	{
+		DWORD_PTR mine = 0, all = 0;
+		if (!GetProcessAffinityMask(GetCurrentProcess(), &mine, &all))
+			return check(false, "which processors there are");
+		DWORD_PTR two = 0;
+		for (DWORD_PTR left = mine; left != 0 && (two == 0 || (two & (two - 1)) == 0); left &= left - 1)
+			two |= left & (~left + 1);
+		SetProcessAffinityMask(GetCurrentProcess(), two);
+		double longest = 0;
+		for (int k = 0; k < 4; ++k)
+		{
+			mo::ground g;
+			g.want(125); // (the longest to read)
+			std::this_thread::sleep_for(std::chrono::milliseconds(20 + k * 20));
+			std::atomic<bool> quit { false };
+			std::vector<std::thread> busy;
+			for (int n = 0; n < 4; ++n)
+				busy.emplace_back([&quit, until = seconds() + 2] { // (two seconds at most: without end, so was the wait)
+					while (!quit.load(std::memory_order_relaxed) && seconds() < until)
+						;
+				});
+			std::this_thread::sleep_for(std::chrono::milliseconds(10));
+			const double from = seconds();
+			g.stop();
+			longest = std::max(longest, seconds() - from);
+			quit = true;
+			for (std::thread &t : busy)
+				t.join();
+		}
+		SetProcessAffinityMask(GetCurrentProcess(), mine);
+		check(longest < 0.4, "stopped while it reads, the processors busy: done within " + num(longest * 1000, 0) + " ms");
+	}
 }
 
 int main(int argc, char **argv)
@@ -377,6 +413,7 @@ int main(int argc, char **argv)
 		for (const auto &z : zones)
 			test_zone(z.zone, z.name);
 		test_thread();
+		test_busy_stop();
 	}
 	else
 	{

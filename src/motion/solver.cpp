@@ -292,14 +292,14 @@ namespace hifi::motion
 				s.yaw += wrap(in.yaw - s.yaw) * (1.0f - std::exp(-dt * kTurnEase));
 				if (o.body)
 				{
-					const float d = wrap(s.yaw - in.yaw);
+					const float d = wrap(s.yaw - in.yaw) * std::clamp(in.body, 0.0f, 1.0f);
 					const quat q = axis(kY, d);
 					for (uint32_t i = 0; i < r.n; ++i)
 					{
 						r.R[i] = q * r.R[i];
 						r.P[i] = root + turned(r.P[i] - root, q);
 					}
-					yaw = s.yaw;
+					yaw = in.yaw + d;
 				}
 				const quat q = axis(kY, yaw);
 				fwd = turned(v3(1, 0, 0), q);
@@ -315,7 +315,7 @@ namespace hifi::motion
 				const v3 raw = (vel - trail) * 0.2f;
 				s.calm += ((going ? 1.0f : kLeanStop) - s.calm) * (1.0f - std::exp(-dt * 20.0f));
 				push = v3(pull(s.lean[0], raw.x, 15.0f, t), 0, pull(s.lean[1], raw.z, 15.0f, t)) * (1.15f * s.calm);
-				const float m = std::min(1.0f, len(push));
+				const float m = std::min(1.0f, len(push)) * std::clamp(in.body, 0.0f, 1.0f);
 				if (!o.body || m <= 1e-3f)
 					return;
 				const v3 dir = unit(push);
@@ -404,7 +404,8 @@ namespace hifi::motion
 				// (a stop's run fades away; one that doesn't is a run against a wall, whose feet are the animation's)
 				s.tread = !going && moving > 1e-3f && moving >= s.moved ? s.tread + dt : 0.0f;
 				s.moved = moving;
-				const bool treading = s.tread > kTread, stopping = !going && moving > 1e-3f && !treading;
+				// (by the movement where it's known: the game lets others glide on for a while after they've stopped walking)
+				const bool treading = s.tread > kTread, stopping = in.paced && (in.walks == 0 || !going) && moving > 1e-3f && !treading;
 				const quat from_yaw = axis(kY, -s.yaw), to_yaw = axis(kY, in.yaw);
 				const float rootH = -root.y;
 				const float toe_down = r.b.toe_height * r.scale[r.b.legs[0].hip][0] + 0.012f * z; // (a toe no higher than this is down)
@@ -663,7 +664,7 @@ namespace hifi::motion
 					// its middle against the height a swing comes in at
 					const float up = root.y - target.y - 0.75f - 1.05f * z;
 					const float pitch = std::clamp(std::atan2(up, 1.4f), -0.35f, 0.35f);
-					r.turn(chest, axis(side, -pitch * 0.75f * std::min(1.0f, in.swing)));
+					r.turn(chest, axis(side, -pitch * 0.75f * std::min(1.0f, in.swing) * std::clamp(in.body, 0.0f, 1.0f)));
 				}
 				float ya = 0, pi = 0;
 				const auto yaw_of = [](const v3 &d) { return std::atan2(-d.z, d.x); };
@@ -847,7 +848,7 @@ namespace hifi::motion
 
 		bool sound(const input &in)
 		{
-			float sum = in.yaw + in.moving + in.swing + in.swing_legs + in.stride + in.weight + float(in.dt);
+			float sum = in.yaw + in.moving + in.swing + in.swing_legs + in.stride + in.body + in.weight + float(in.dt);
 			for (int i = 0; i < 3; ++i)
 				sum += in.root[i] + in.velocity[i] + (in.look ? in.target[i] : 0.0f);
 			for (uint32_t i = 0; i < in.sk->bones; ++i)
@@ -903,10 +904,13 @@ namespace hifi::motion
 			s.calm = 1.0f;
 			s.stride = 0.25f;
 			s.feet_share = -1.0f;
-			std::memcpy(s.speed, in.velocity, sizeof(s.speed));
 			for (state::planted_foot &f : s.foot)
 				f.stay = -1;
 		}
+		// (its speed when that's first known is no change of speed to lean into)
+		if (begun || (in.paced && !s.paced))
+			std::memcpy(s.speed, in.velocity, sizeof(s.speed));
+		s.paced = in.paced;
 		const float root_was = s.root[1];
 		std::memcpy(s.root, in.root, sizeof(s.root));
 

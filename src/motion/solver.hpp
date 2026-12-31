@@ -31,6 +31,8 @@ namespace hifi::motion
 		float root[3] = {};              // where the actor stands
 		float yaw = 0.0f;                // which way the game turned it
 		float velocity[3] = {};          // yalms a second; 0 when it stands
+		bool paced = true;               // the velocity is known; false: just seen, it may be in full run (velocity 0 then)
+		int walks = -1;                  // the movement playing: 1 a walk or a run, 0 a standing one; -1: by the velocity
 		float moving = 0.0f;             // 0..1: how much of the pose is a walk or a run
 		float swing = 0.0f;              // 0..1: how much a swing is playing
 		float swing_legs = 0.0f;         // 0..1: and has the legs too
@@ -40,6 +42,7 @@ namespace hifi::motion
 		bool look = false;               // target is what it looks at
 		float target[3] = {};
 		const surface *ground = nullptr; // null: the feet are the game's
+		float body = 1.0f;               // 0..1: how much of the body's own turn and lean it has (none on a mount)
 		float weight = 1.0f;             // 0: the game's pose; 1: all of it
 		double dt = 0.0;                 // seconds since this character's last call
 	};
@@ -58,6 +61,7 @@ namespace hifi::motion
 	struct state
 	{
 		bool started = false;
+		bool paced; // (input::paced, the call before)
 		float root[3], yaw;
 		// the body
 		float speed[3], calm;

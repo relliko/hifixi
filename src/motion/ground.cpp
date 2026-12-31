@@ -43,7 +43,8 @@ namespace hifi::motion
 		};
 
 		// The zone file's collision chunk alone (the whole file is up to four times as much)
-		bool read_collision(uint32_t zone, std::vector<uint8_t> &out, std::string &why)
+		template <typename F>
+		bool read_collision(uint32_t zone, std::vector<uint8_t> &out, std::string &why, F &&given_up)
 		{
 			const std::wstring path = bake::zone_dat_path(zone, why);
 			if (path.empty())
@@ -57,7 +58,7 @@ namespace hifi::motion
 			bool ok = false;
 			uint8_t head[16];
 			why = "it has no collision";
-			while (std::fread(head, 1, 16, f) == 16)
+			while (!given_up() && std::fread(head, 1, 16, f) == 16)
 			{
 				uint32_t w;
 				std::memcpy(&w, head + 4, 4);
@@ -67,7 +68,16 @@ namespace hifi::motion
 				if ((w & 0x7F) == 0x1C)
 				{
 					out.resize(size - 16);
-					ok = std::fread(out.data(), 1, size - 16, f) == size - 16;
+					constexpr size_t kPiece = 256 * 1024; // (given up between two of them: a slow disk's whole chunk is long)
+					size_t got = 0;
+					while (got < out.size() && !given_up())
+					{
+						const size_t n = std::fread(out.data() + got, 1, std::min(kPiece, out.size() - got), f);
+						if (n == 0)
+							break;
+						got += n;
+					}
+					ok = got == out.size();
 					why = ok ? "" : "its file is cut short";
 					break;
 				}
@@ -162,7 +172,11 @@ namespace hifi::motion
 			const auto from = std::chrono::steady_clock::now();
 			bake::collision::reader rd;
 			bake::result r;
-			if (!read_collision(zone, rd.m, why))
+			const auto given_up = [&] { return asking.load(std::memory_order_relaxed) != mine; };
+			const bool there = read_collision(zone, rd.m, why, given_up);
+			if (given_up())
+				throw cancelled();
+			if (!there)
 				return nullptr;
 			if (!bake::collision::open_mzb(rd, r))
 			{
@@ -392,6 +406,9 @@ namespace hifi::motion
 		impl &g = *impl_;
 		if (g.thread.joinable())
 		{
+			// (below normal, it waits for a core while the CPU is busy, the caller the game's thread: seconds and more. Raised
+			// for its last steps, as memwatch's and the pack streamer's; before the lock, which it may be holding)
+			SetThreadPriority(g.thread.native_handle(), THREAD_PRIORITY_ABOVE_NORMAL);
 			{
 				std::lock_guard<std::mutex> hold(g.lock);
 				g.quit = true;
