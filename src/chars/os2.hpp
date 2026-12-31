@@ -64,6 +64,7 @@ namespace hifi::chars::os2
 		uint32_t material[11] = { 0x80808080u }; // the 0x8010 command's dwords (notes "Materials"); none yet: neutral
 		bool has_material = false;
 		bool mirrored = false;
+		bool matt = false;      // marked shiny (material[10]) but not metal: shine.hpp matt_at, no shine drawn
 		uint8_t kind() const { return uint8_t((material[3] >> 8) & 0xF); } // (the hide group)
 	};
 

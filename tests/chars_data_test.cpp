@@ -16,6 +16,7 @@
  */
 
 #include "../src/chars/os2.hpp"
+#include "../src/chars/shine.hpp"
 #include "../src/chars/tex.hpp"
 #include <windows.h>
 #include <cstdint>
@@ -385,6 +386,40 @@ int main(int argc, char **argv)
 	check(os2::hidden_by(2) == 2u && os2::hidden_by(5) == (2u | 4u | 8u | 16u | 256u) && os2::hidden_by(0x12) == 32u && os2::hidden_by(0x22) == 128u &&
 			os2::hidden_by(0x32) == 64u && os2::hidden_by(0x11) == 0u && os2::hidden_by(1) == 0u,
 		"hide groups: 2 -> 1; 5 -> 1-4, 8; 0x12 -> 5; 0x22 -> 7; 0x32 -> 6; 0x11, 1 -> none");
+
+	// The places marked shiny that aren't metal (shine.hpp): by the texture's last 12 characters and a box on it
+	{
+		namespace sh = hifi::chars::shine;
+		const float tail[6] = { 0.93f, 0.902f, 0.992f, 0.941f, 0.95f, 0.92f }, plate[6] = { 0.6f, 0.1f, 0.7f, 0.1f, 0.6f, 0.3f }, across[6] = { 0.93f, 0.902f, 0.6f, 0.1f, 0.95f, 0.92f };
+		auto n = [](const char *s) { return reinterpret_cast<const uint8_t *>(s); };
+		check(sh::matt_at(n("tim     mt_b1_20"), tail) && sh::matt_at(n("\1\2\3\4    mt_b1_20"), tail) && !sh::matt_at(n("tim     em_b1_20"), tail) &&
+			!sh::matt_at(n("tim     mt_b1_20"), plate) && !sh::matt_at(n("tim     mt_b1_20"), across),
+			"matt: the Mithra's tail tip, its name's first dword written over or not; not its plates, a triangle partly in, nor another race's");
+	}
+	// ... and the groups os2::decode makes of them: file, the texture, matt triangles, shiny ones left
+	{
+		struct wanted { const char *dat, *texture; uint32_t matt, shiny; };
+		for (const wanted &w : { wanted { "ROM\\148\\34.DAT", "mt_b1_20", 5, 36 }, wanted { "ROM\\94\\59.DAT", "mt_bi1_1", 25, 54 }, wanted { "ROM\\93\\82.DAT", "em_bi1_1", 22, 60 },
+				 wanted { "ROM\\121\\74.DAT", "mt_bf2_7", 25, 0 } })
+		{
+			uint32_t matt = 0, shiny = 0, wrong = 0;
+			for (const chunk &c : read_chunks(w.dat))
+			{
+				hifi::chars::os2::sections s;
+				hifi::chars::os2::mesh m;
+				std::string why;
+				if (c.kind == 0x2A && hifi::chars::os2::sections_of_chunk(c.data.data(), c.data.size(), s) && hifi::chars::os2::decode(c.data.data(), c.data.size(), s, m, why))
+					for (const auto &g : m.groups)
+						if (g.has_material && g.material[10] != 0 && !g.mirrored)
+							(g.matt ? matt : shiny) += g.count / 3;
+						else
+							wrong += g.matt && !g.mirrored ? 1 : 0;
+			}
+			char text[256];
+			std::snprintf(text, sizeof(text), "%s (%s): %u matt triangles of the shiny, %u left shiny (wanted %u, %u); no other group matt", w.dat, w.texture, matt, shiny, w.matt, w.shiny);
+			check(matt == w.matt && shiny == w.shiny && wrong == 0, text);
+		}
+	}
 
 	// Cloth (type-1) meshes (header byte 2 low bits 1: 12-byte vertices, a draw of its own, 0224D0; read as ordinary
 	// meshes they came out in shards: the San d'Orian banner, NPC model 814, ROM/7/95.DAT 'hf_f'): decoded as cloth, each

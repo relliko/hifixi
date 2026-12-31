@@ -1,6 +1,7 @@
 // An Os2 skinned mesh decoded for the GPU (os2.hpp; the reference: research/ffxi-re/tools/chars.py Mesh)
 
 #include "os2.hpp"
+#include "shine.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -285,6 +286,10 @@ namespace hifi::chars::os2
 		uint32_t material[11] = { 0x80808080u };
 		bool has_material = false, open = false;
 		auto add = [&](uint16_t a, uint16_t b, uint16_t c, const float uv[6]) {
+			// (a shiny triangle in one of the places that aren't metal: a group of its own, drawn in the same order)
+			const bool matt = has_material && material[10] != 0 && texture >= 0 && shine::matt_at(out.textures[size_t(texture)].name, uv);
+			if (open && out.groups.back().matt != matt)
+				open = false;
 			if (!open)
 			{
 				group g;
@@ -292,6 +297,7 @@ namespace hifi::chars::os2
 				g.texture = texture;
 				std::memcpy(g.material, material, sizeof(material));
 				g.has_material = has_material;
+				g.matt = matt;
 				out.groups.push_back(g);
 				open = true;
 			}
