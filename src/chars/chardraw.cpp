@@ -10,6 +10,7 @@
  *   7  CBV b2         the sun's shadows and the lamps (src/render/sun_shadows.hpp's block: the ring's slot, after its two halves)
  *   8  SRV t7         World FX's shadow map copy with the lamps' cubes (sun_shadows.hpp), or the ring when there's none
  *                     (never read then)
+ *   9  table t8-t9    the surroundings' two cubes (shine.hpp; null views while there are none)
  *   s0                linear, clamped, mips linear (the character pass's sampler, 02BC12)
  * Pipelines are made as targets of new formats or sample counts come: the model draw, the composite.
  * Every index into a root SRV or table is clamped first (a root SRV has no bounds: a wild read can hang the GPU).
@@ -92,6 +93,8 @@ Texture2D detail_map : register(t6); // (tex::make_detail: rg the tilt, b metal,
 StructuredBuffer<bone_t> palette : register(t3);
 StructuredBuffer<model_t> models : register(t4);
 StructuredBuffer<bone_t> last_palette : register(t5);
+TextureCube around_a : register(t8); // (the surroundings: the first cube, the second: shine.w the front one)
+TextureCube around_b : register(t9);
 SamplerState clamp_linear : register(s0);
 SamplerState wrap_linear : register(s1);   // (the extra passes: WRAP addressing)
 
@@ -301,9 +304,21 @@ v2p vs(uint vid : SV_VertexID)
 
 // shadowed: the sun's and clouds' shadows applied (per pixel, the zone's sun known: sun_shadows.hpp), from the mesh's own
 // facing, two texels more off the body in the casters' map (their own bodies are in it: else acne on low-poly limbs)
-// What a shiny part mirrors in the direction r (world, y down): the plain gradient
+// What a shiny part mirrors in the direction r (world, y down), as blurred as it's rough: the surroundings' front cube,
+// while it fades in the other under it; the plain gradient while there's none
 float3 shine_around(float3 r, float rough)
 {
+	[branch] if (shine.z > 0.5)
+	{
+		const float level = min(rough * 6.5, 5.0);
+		float3 a = 0, b = 0;
+		[branch] if (shine.z > 1.5 || shine.w < 0.5)
+			a = around_a.SampleLevel(clamp_linear, r, level).rgb;
+		[branch] if (shine.z > 1.5 || shine.w > 0.5)
+			b = around_b.SampleLevel(clamp_linear, r, level).rgb;
+		const float second = shine.z > 1.5 ? (shine.w > 0.5 ? shine.y : 1 - shine.y) : shine.w;
+		return lerp(a, b, second);
+	}
 	const float up = -r.y;
 	return up > 0 ? lerp(shine_side.rgb, shine_sky.rgb, up) : shine_side.rgb * lerp(1.0, 0.5, -up);
 }
@@ -1606,7 +1621,12 @@ float4 pps(p2p i) : SV_Target
 		// volatile, so the one after a pass's own texture (T, the scene's copy) needn't be one, unread there)
 		D3D12_DESCRIPTOR_RANGE ranges[3] = { { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 2, 0 }, { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 2 },
 			{ D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 6, 0, 1 } };
-		D3D12_ROOT_PARAMETER p[9] = {};
+		const D3D12_DESCRIPTOR_RANGE cubes = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 2, 8 };
+		D3D12_ROOT_PARAMETER p[10] = {};
+		p[9].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+		p[9].DescriptorTable.NumDescriptorRanges = 1;
+		p[9].DescriptorTable.pDescriptorRanges = &cubes;
+		p[9].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 		p[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
 		p[0].Descriptor.ShaderRegister = 0;
 		p[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
@@ -1640,7 +1660,7 @@ float4 pps(p2p i) : SV_Target
 		s[1] = s[0];
 		s[1].ShaderRegister = 1;
 		s[1].AddressU = s[1].AddressV = s[1].AddressW = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
-		const D3D12_ROOT_SIGNATURE_DESC rd = { 9, p, 2, s, D3D12_ROOT_SIGNATURE_FLAG_NONE };
+		const D3D12_ROOT_SIGNATURE_DESC rd = { 10, p, 2, s, D3D12_ROOT_SIGNATURE_FLAG_NONE };
 		using serialize_fn = decltype(&D3D12SerializeRootSignature);
 		const auto serialize = reinterpret_cast<serialize_fn>(GetProcAddress(GetModuleHandleW(L"d3d12.dll"), "D3D12SerializeRootSignature"));
 		ID3DBlob *blob = nullptr, *errors = nullptr;
@@ -1842,7 +1862,7 @@ float4 pps(p2p i) : SV_Target
 		{
 			c.shine[0] = 1.0f;
 			c.shine[1] = o.shine.fade;
-			c.shine[2] = float(o.shine.ready);
+			c.shine[2] = o.has_cubes ? float(std::min(o.shine.ready, 2u)) : 0.0f;
 			c.shine[3] = float(o.shine.front & 1);
 			std::memcpy(c.shine_sky, o.shine.sky, 12);
 			std::memcpy(c.shine_side, o.shine.side, 12);
@@ -1863,7 +1883,7 @@ float4 pps(p2p i) : SV_Target
 		ID3D12DescriptorHeap *const heap = cache::heap();
 		const bool motion = t.motion_rtv.ptr != 0 && t.samples == 1, light = t.light_rtv.ptr != 0 && t.samples == 1;
 		ID3D12PipelineState *const pso = pipeline(t, light ? (motion ? kModelLightMotion : kModelLight) : motion ? kModelMotion : kModel);
-		if (_root == nullptr || heap == nullptr || pso == nullptr || !f.camera || f.models == 0)
+		if (_root == nullptr || heap == nullptr || pso == nullptr || o.cubes.ptr == 0 || !f.camera || f.models == 0)
 			return false;
 		// The frame's constants (rewritten for each draw of the frame: the same values) and its models'
 		const D3D12_GPU_VIRTUAL_ADDRESS base = write_frame(f, o, f.view_proj, 0);
@@ -1878,6 +1898,7 @@ float4 pps(p2p i) : SV_Target
 		list->SetGraphicsRootSignature(_root);
 		list->SetGraphicsRootConstantBufferView(0, base);
 		list->SetGraphicsRootShaderResourceView(3, base + kModelsAt);
+		list->SetGraphicsRootDescriptorTable(9, o.cubes);
 		// The sun's shadows and the lamps' glow (sun_shadows.hpp): World FX's last frame's block; its buffer (when it has
 		// one) held for this list (the reference handed to retire now: the +2 rule covers what's recorded this frame).
 		// While the zone's sun isn't known (the login screen, a Mog House) the sun's shadows can't be applied (which light

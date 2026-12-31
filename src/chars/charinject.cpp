@@ -45,6 +45,11 @@ namespace hifi::chars::inject
 			float sun[3] = {};
 			float sun_fade = 1.0f;
 			shine_look shine; // (sun_mutex)
+			ID3D12Resource *cubes[2] = {}; // (sun_mutex: set_surroundings)
+			// (... whose views are in the cache's heap: which two, in which of the two places; of that heap)
+			ID3D12Resource *viewed[2] = {};
+			uint32_t viewed_at = 0;
+			uint64_t viewed_heap = 0;
 			uint32_t lamp_count = 0; // (and its lamps: set_lamps)
 			char_lamp lamps[kFrameLamps] = {};
 			std::atomic<double> clock { -1.0 }; // (the en-spells' time: below 0, the real one)
@@ -124,6 +129,47 @@ namespace hifi::chars::inject
 			b.Transition.StateBefore = from;
 			b.Transition.StateAfter = to;
 			list->ResourceBarrier(1, &b);
+		}
+
+		// The surroundings' cubes as the draw reads them (the recording thread, under mutex): the views written when the cubes
+		// or the cache's heap are others than last time, never over the two the last lists were given
+		void cube_views(char_options &o)
+		{
+			ID3D12Resource *want[2];
+			{
+				std::lock_guard<std::mutex> lock(g.sun_mutex);
+				want[0] = g.cubes[0];
+				want[1] = g.cubes[1];
+			}
+			if (want[0] == nullptr || want[1] == nullptr)
+				want[0] = want[1] = nullptr;
+			D3D12_CPU_DESCRIPTOR_HANDLE cpu;
+			D3D12_GPU_DESCRIPTOR_HANDLE gpu;
+			const uint64_t heap = cache::heap_generation();
+			if (heap != g.viewed_heap || want[0] != g.viewed[0] || want[1] != g.viewed[1])
+			{
+				const uint32_t to = heap != g.viewed_heap ? 0 : g.viewed_at ^ 1;
+				for (uint32_t k = 0; k < 2; ++k)
+				{
+					if (!cache::reserved(4 + to * 2 + k, cpu, gpu))
+						return;
+					D3D12_SHADER_RESOURCE_VIEW_DESC v = {};
+					v.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+					v.ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBE;
+					v.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+					v.TextureCube.MipLevels = UINT(-1);
+					if (want[k] == nullptr)
+						v.TextureCube.MipLevels = 1; // (a null view: reads 0)
+					g.device->CreateShaderResourceView(want[k], &v, cpu);
+				}
+				g.viewed[0] = want[0];
+				g.viewed[1] = want[1];
+				g.viewed_at = to;
+				g.viewed_heap = heap;
+			}
+			if (cache::reserved(4 + g.viewed_at * 2, cpu, gpu))
+				o.cubes = gpu;
+			o.has_cubes = want[0] != nullptr;
 		}
 
 		D3D12_CPU_DESCRIPTOR_HANDLE rtv_at(UINT i)
@@ -565,6 +611,7 @@ namespace hifi::chars::inject
 			o.lamp_count = g.lamp_count;
 			std::memcpy(o.lamps, g.lamps, sizeof(char_lamp) * g.lamp_count);
 		}
+		cube_views(o);
 		const D3D12_RESOURCE_STATES p0 = g.plane[0], p1 = g.plane[1];
 		barrier(list, w.ds, 0, p0, D3D12_RESOURCE_STATE_DEPTH_WRITE);
 		barrier(list, w.ds, 1, p1, D3D12_RESOURCE_STATE_DEPTH_WRITE);
@@ -623,6 +670,13 @@ namespace hifi::chars::inject
 		g.sun_fade = toward != nullptr && std::isfinite(fade) ? std::clamp(fade, 0.0f, 1.0f) : 1.0f;
 		for (int i = 0; i < 3; ++i)
 			g.sun[i] = toward != nullptr ? toward[i] : 0.0f;
+	}
+
+	void set_surroundings(ID3D12Resource *const cubes[2])
+	{
+		std::lock_guard<std::mutex> lock(g.sun_mutex);
+		g.cubes[0] = cubes != nullptr ? cubes[0] : nullptr;
+		g.cubes[1] = cubes != nullptr ? cubes[1] : nullptr;
 	}
 
 	void set_shine(const shine_look &look)
@@ -717,6 +771,7 @@ namespace hifi::chars::inject
 			o.lamp_count = g.lamp_count;
 			std::memcpy(o.lamps, g.lamps, sizeof(char_lamp) * g.lamp_count);
 		}
+		cube_views(o);
 		// (a cloaked model: the scene as it is now copied first, for its cloak pass to sample)
 		D3D12_GPU_DESCRIPTOR_HANDLE scene = {};
 		if ((m.passes & kPassCloak) != 0 && !copy_scene(list, w, scene))

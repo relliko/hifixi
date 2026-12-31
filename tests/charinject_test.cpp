@@ -65,6 +65,7 @@
 #include "../src/render/sun_shadows.hpp"
 #include "../src/zone/light_split.hpp"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -2618,6 +2619,151 @@ int main(int argc, char **argv)
 				const change c = compare(shined, draw(S64, kAll, on, true, sun_toward, 1, nullptr));
 				detail = true;
 				check(c.moved == 0 && c.by == 0.0 && c.outside != 0, "  the detail maps on or off: the shiny part the same, the rest not (" + std::to_string(c.outside) + " pixels)");
+			}
+			// The surroundings' cubes (inject::set_surroundings), made here: 4 texels a side, 2 levels, a colour a side
+			{
+				auto cube_of = [&](const float (&c)[6][3]) {
+					D3D12_RESOURCE_DESC td = {};
+					td.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+					td.Width = td.Height = 4;
+					td.DepthOrArraySize = 6;
+					td.MipLevels = 2;
+					td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+					td.SampleDesc.Count = 1;
+					D3D12_HEAP_PROPERTIES dh = { D3D12_HEAP_TYPE_DEFAULT };
+					ID3D12Resource *r = nullptr, *from = nullptr;
+					device->CreateCommittedResource(&dh, D3D12_HEAP_FLAG_NONE, &td, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&r));
+					D3D12_RESOURCE_DESC ud = bd;
+					ud.Width = 6 * 2 * 1024;
+					device->CreateCommittedResource(&up, D3D12_HEAP_FLAG_NONE, &ud, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&from));
+					uint8_t *p = nullptr;
+					from->Map(0, nullptr, reinterpret_cast<void **>(&p));
+					alloc->Reset();
+					list->Reset(alloc, nullptr);
+					for (UINT s = 0; s < 6; ++s)
+						for (UINT l = 0; l < 2; ++l)
+						{
+							const UINT at = (s * 2 + l) * 1024, n = 4u >> l;
+							for (UINT y = 0; y < n; ++y)
+								for (UINT x = 0; x < n; ++x)
+									for (UINT k = 0; k < 4; ++k)
+										reinterpret_cast<uint16_t *>(p + at + y * 256)[x * 4 + k] = DirectX::PackedVector::XMConvertFloatToHalf(k < 3 ? c[s][k] : 1.0f);
+							D3D12_TEXTURE_COPY_LOCATION to = {}, src = {};
+							to.pResource = r;
+							to.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+							to.SubresourceIndex = l + s * 2;
+							src.pResource = from;
+							src.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+							src.PlacedFootprint = { at, { td.Format, n, n, 1, 256 } };
+							list->CopyTextureRegion(&to, 0, 0, 0, &src, nullptr);
+						}
+					from->Unmap(0, nullptr);
+					barrier(list, r, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+					list->Close();
+					direct->ExecuteCommandLists(1, lists);
+					direct->Signal(sf, ++sv_);
+					sf->SetEventOnCompletion(sv_, e);
+					WaitForSingleObject(e, 60000);
+					from->Release();
+					return r;
+				};
+				auto all = [](float r, float gr, float b) {
+					std::array<std::array<float, 3>, 6> c;
+					c.fill({ r, gr, b });
+					return c;
+				};
+				auto made = [&](const std::array<std::array<float, 3>, 6> &c) {
+					float v[6][3];
+					for (int s = 0; s < 6; ++s)
+						for (int k = 0; k < 3; ++k)
+							v[s][k] = c[s][k];
+					return cube_of(v);
+				};
+				auto one_side = all(0, 0, 0);
+				const float to_eye[3] = { eye[0] - centre[0], eye[1] - centre[1], eye[2] - centre[2] };
+				one_side[to_eye[2] < 0 ? 5 : 4] = { 1, 0, 0 }; // (the side behind the camera: what faces it mirrors that)
+				ID3D12Resource *red = made(all(0.8f, 0, 0)), *blue_ = made(all(0, 0, 0.8f)), *black = made(all(0, 0, 0)), *behind = made(one_side);
+				auto look_of = [&](uint32_t ready, uint32_t front, float fade) {
+					ch::shine_look l = on;
+					l.ready = ready;
+					l.front = front;
+					l.fade = fade;
+					return l;
+				};
+				auto tint = [&](const image &a) { // (the shiny part's mean red less blue)
+					double t = 0;
+					for (size_t i = 0; i < in_set.size(); ++i)
+						if (in_set[i] != 0)
+							t += double(a[i * 4]) - a[i * 4 + 2];
+					return t / set;
+				};
+				ID3D12Resource *const pair[2] = { red, blue_ }, *const dark_[2] = { black, black }, *const back_[2] = { behind, behind };
+				inj::set_surroundings(pair);
+				const image r1 = draw(S64, kAll, look_of(1, 0, 1), true, sun_toward, 0, nullptr), b1 = draw(S64, kAll, look_of(1, 1, 1), true, sun_toward, 0, nullptr);
+				const image r0 = draw(S64, kAll, look_of(2, 1, 0), true, sun_toward, 0, nullptr), half = draw(S64, kAll, look_of(2, 1, 0.5f), true, sun_toward, 0, nullptr),
+							b2 = draw(S64, kAll, look_of(2, 1, 1), true, sun_toward, 0, nullptr);
+				const change outside_r = compare(base, draw(S64, kAll, look_of(1, 0, 1), true, sun_toward, 1, nullptr));
+				std::snprintf(text, sizeof(text), "the surroundings' cubes: red less blue %.1f by the red one, %.1f by the blue; fading from one to the other %.1f, %.1f, %.1f; the rest of the Mithra as it was (%u)", tint(r1),
+					tint(b1), tint(r0), tint(half), tint(b2), outside_r.outside);
+				check(tint(r1) > tint(b1) + 40 && std::fabs(tint(r0) - tint(r1)) < 1.0 && std::fabs(tint(b2) - tint(b1)) < 1.0 && tint(half) < tint(r1) - 10 && tint(half) > tint(b1) + 10 && outside_r.outside == 0, text);
+				check(draw(S64, kAll, look_of(0, 0, 1), true, sun_toward, 1, nullptr) == shined, "  cubes there but not ready: byte for byte the plain gradient");
+				inj::set_surroundings(back_);
+				{
+					const image a = draw(S64, kAll, look_of(1, 0, 1), true, sun_toward, 0, nullptr);
+					inj::set_surroundings(dark_);
+					const image d = draw(S64, kAll, look_of(1, 0, 1), true, sun_toward, 0, nullptr), o = draw(S64, kAll, off, true, sun_toward, 0, nullptr);
+					// (those it reddens most, against those it hardly does: the first more in the middle of the body, facing the eye)
+					double near_mid = 0, far_mid = 0;
+					uint32_t nn = 0, fn = 0, brighter = 0;
+					float x0 = 1e9f, x1 = -1e9f;
+					for (size_t i = 0; i < in_set.size(); ++i)
+						if (in_set[i] != 0)
+							x0 = std::min(x0, float(i % W)), x1 = std::max(x1, float(i % W));
+					for (size_t i = 0; i < in_set.size(); ++i)
+						if (in_set[i] != 0)
+						{
+							const int gain = int(a[i * 4]) - d[i * 4];
+							const float off_mid = std::fabs(float(i % W) - 0.5f * (x0 + x1)) / std::max(0.5f * (x1 - x0), 1.0f);
+							if (gain > 25)
+								near_mid += off_mid, nn++;
+							else if (gain < 5)
+								far_mid += off_mid, fn++;
+							brighter += d[i * 4] > o[i * 4] + 1 || d[i * 4 + 1] > o[i * 4 + 1] + 1 || d[i * 4 + 2] > o[i * 4 + 2] + 1;
+						}
+					std::snprintf(text, sizeof(text), "  one red side, behind the camera: %u pixels mirror it, %u don't, those further out (%.2f, %.2f of the way to its edge)", nn, fn, nn != 0 ? near_mid / nn : 0.0,
+						fn != 0 ? far_mid / fn : 0.0);
+					check(nn > 20 && fn > 20 && near_mid / nn < far_mid / fn, text);
+					check(brighter == 0, "  black surroundings, no sun: no light from nowhere (" + std::to_string(brighter) + ")");
+				}
+				// (changed with a list on the way, thrice over)
+				for (int k = 0; k < 6; ++k)
+				{
+					inj::set_surroundings(k & 1 ? pair : back_);
+					draw(S64, kAll, look_of(1, 0, 1), true, sun_toward, 0, nullptr);
+				}
+				inj::set_surroundings(nullptr);
+				check(draw(S64, kAll, look_of(1, 0, 1), true, sun_toward, 1, nullptr) == shined, "  none given but said ready: the plain gradient");
+				inj::set_surroundings(pair);
+				check(draw(S64, kAll, look_of(1, 0, 1), true, sun_toward, 0, nullptr) == r1, "  given again: the picture as before");
+				{
+					// (the cache let go whole and made again, as for another device: another heap, the views in it written again)
+					inj::release();
+					ch::cache::stop();
+					ch::cache::frame_tick(device, now += 1.0);
+					const loaded again_ = with_strength(64, 0x4000000);
+					const bool ready_again = wait_ready(again_) && inj::prepare(device, why);
+					inj::on_marker(Az); // (the depth and its planes told again, as at the next mark)
+					const D3D12_RESOURCE_STATES write[2] = { D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_DEPTH_WRITE };
+					inj::set_depth_planes(Az, write);
+					const image a = draw(again_, kAll, look_of(1, 0, 1), true, sun_toward, 0, nullptr);
+					uint32_t drawn_ = 0;
+					for (size_t i = 0; i < in_set.size(); ++i)
+						drawn_ += !is_sky(&a[i * 4]);
+					check(ready_again && a == r1, "  the cache and the renderer let go and made again (" + std::to_string(int(ready_again)) + ", " + std::to_string(drawn_) + " pixels drawn): the picture as before");
+				}
+				inj::set_surroundings(nullptr);
+				for (ID3D12Resource *c : { red, blue_, black, behind })
+					hifi::retire::later(c);
 			}
 			const uint32_t shine_messages = debug_messages(info, first);
 			check(shine_messages == 0 && device->GetDeviceRemovedReason() == S_OK, "  the debug layer: nothing (" + std::to_string(shine_messages) + (shine_messages != 0 ? ": " + first : std::string()) + ")");

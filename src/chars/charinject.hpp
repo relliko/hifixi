@@ -43,6 +43,10 @@ namespace hifi::chars::inject
 	void set_lamps(const float *lamps, uint32_t count);
 	// What the parts the game marks shiny mirror (shine.hpp), each frame; off until it is said, and for per-vertex light
 	void set_shine(const shine_look &look);
+	// The surroundings' two finished cubes (src/render/surroundings; nullptr: none), alive until told otherwise and past the
+	// GPU after that. Their views are written once for each pair of cubes, into one of two places in turn: a list on the
+	// way may still read the other.
+	void set_surroundings(ID3D12Resource *const cubes[2]);
 	bool motion(ID3D12Resource *&texture, uint64_t &frames);
 	std::vector<std::string> status();
 

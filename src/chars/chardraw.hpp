@@ -103,6 +103,8 @@ namespace hifi::chars
 		uint32_t lamp_count = 0; // the zone's lamps (0: none known; the game's own lamp light then)
 		char_lamp lamps[kFrameLamps] = {};
 		shine_look shine;        // the parts the game marks shiny (shine.hpp), per pixel only
+		D3D12_GPU_DESCRIPTOR_HANDLE cubes = {}; // the surroundings' two cubes' views (the cache's heap; null views without: has_cubes)
+		bool has_cubes = false;
 	};
 
 	struct char_stats

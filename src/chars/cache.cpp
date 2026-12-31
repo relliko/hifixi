@@ -1249,6 +1249,12 @@ namespace hifi::chars::cache
 		return g.heap;
 	}
 
+	uint64_t heap_generation()
+	{
+		std::lock_guard<std::mutex> lock(g.mutex);
+		return g.heap_generation;
+	}
+
 	bool reserved(uint32_t k, D3D12_CPU_DESCRIPTOR_HANDLE &cpu, D3D12_GPU_DESCRIPTOR_HANDLE &gpu)
 	{
 		if (g.heap == nullptr || k >= kReserved)
