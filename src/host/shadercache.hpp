@@ -99,32 +99,54 @@ namespace hifi::shadercache
 		constexpr uint32_t kMagic = 0x43535848; // 'HXSC'
 	}
 
+	namespace detail
+	{
+		inline uint64_t key_of(const void *source, size_t size, const D3D_SHADER_MACRO *defines, const char *entry, const char *target, UINT flags1, UINT flags2)
+		{
+			uint64_t key = 1469598103934665603ull;
+			const uint32_t stamp = build_stamp();
+			key = fnv(key, &stamp, sizeof(stamp));
+			key = fnv(key, source, size);
+			key = fnv(key, entry);
+			key = fnv(key, target);
+			key = fnv(key, &flags1, sizeof(flags1));
+			key = fnv(key, &flags2, sizeof(flags2));
+			for (const D3D_SHADER_MACRO *d = defines; d != nullptr && d->Name != nullptr; ++d)
+			{
+				key = fnv(key, d->Name);
+				key = fnv(key, d->Definition);
+			}
+			return key;
+		}
+		inline std::wstring file_of(const std::wstring &folder, uint64_t key)
+		{
+			wchar_t file_name[32];
+			swprintf_s(file_name, L"%016llx.bin", static_cast<unsigned long long>(key));
+			return folder + file_name;
+		}
+		inline std::wstring folder_now()
+		{
+			std::lock_guard<std::mutex> lock(folder_mutex());
+			return folder_ref();
+		}
+	}
+
+	// Whether compile() would find this one's file (false without a folder)
+	inline bool kept(const void *source, size_t size, const D3D_SHADER_MACRO *defines, const char *entry, const char *target, UINT flags1, UINT flags2)
+	{
+		const std::wstring folder = detail::folder_now();
+		return !folder.empty() &&
+			GetFileAttributesW(detail::file_of(folder, detail::key_of(source, size, defines, entry, target, flags1, flags2)).c_str()) != INVALID_FILE_ATTRIBUTES;
+	}
+
 	// D3DCompile through the cache: the same arguments, the same answers (errors only when it was compiled now and failed)
 	inline HRESULT compile(compile_fn fn, const void *source, size_t size, const char *name, const D3D_SHADER_MACRO *defines, ID3DInclude *include,
 		const char *entry, const char *target, UINT flags1, UINT flags2, ID3DBlob **code, ID3DBlob **errors)
 	{
-		std::wstring folder;
-		{
-			std::lock_guard<std::mutex> lock(folder_mutex());
-			folder = folder_ref();
-		}
 		using namespace detail;
-		uint64_t key = 1469598103934665603ull;
-		const uint32_t stamp = build_stamp();
-		key = fnv(key, &stamp, sizeof(stamp));
-		key = fnv(key, source, size);
-		key = fnv(key, entry);
-		key = fnv(key, target);
-		key = fnv(key, &flags1, sizeof(flags1));
-		key = fnv(key, &flags2, sizeof(flags2));
-		for (const D3D_SHADER_MACRO *d = defines; d != nullptr && d->Name != nullptr; ++d)
-		{
-			key = fnv(key, d->Name);
-			key = fnv(key, d->Definition);
-		}
-		wchar_t file_name[32];
-		swprintf_s(file_name, L"%016llx.bin", static_cast<unsigned long long>(key));
-		const std::wstring path = folder + file_name;
+		const std::wstring folder = folder_now();
+		const uint64_t key = key_of(source, size, defines, entry, target, flags1, flags2);
+		const std::wstring path = file_of(folder, key);
 		const double t0 = now_us();
 		if (!folder.empty() && create_blob() != nullptr)
 		{

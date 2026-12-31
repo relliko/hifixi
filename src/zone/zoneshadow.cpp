@@ -17,7 +17,7 @@
 #include "light_split.hpp"
 #include "zone_gpu.hpp"
 #include "../host/retire.hpp"
-#include "../host/shadercache.hpp"
+#include "../host/native_shaders.hpp"
 #include "../render/sun_shadows.hpp"
 #include <algorithm>
 #include <cmath>
@@ -229,6 +229,15 @@ float4 ps_face(v2f i) : SV_Target
 		_device = nullptr;
 	}
 
+	std::vector<shaderwarm::job> shadow_shader_jobs()
+	{
+		const auto text = std::make_shared<const std::string>(std::string(light::kHlsl) + light::kHemiSpecHlsl + sun::hlsl("t6") + kShader);
+		std::vector<shaderwarm::job> jobs;
+		for (const char *entry : { "vs", "ps", "vs_ground", "ps_ground", "vs_face", "ps_face" })
+			jobs.push_back({ text, "hifixi_zone_shadow", entry, entry[0] == 'v' ? "vs_5_0" : "ps_5_0", std::strcmp(entry, "ps_face") == 0 ? 3.0f : 0.1f });
+		return jobs;
+	}
+
 	bool zone_shadow::init(ID3D12Device *device, std::string &why)
 	{
 		release();
@@ -242,10 +251,10 @@ float4 ps_face(v2f i) : SV_Target
 			return false;
 		}
 		ID3DBlob *vs = nullptr, *ps = nullptr, *vs_ground = nullptr, *ps_ground = nullptr, *vs_face = nullptr, *ps_face = nullptr, *errors = nullptr;
-		const std::string source = std::string(light::kHlsl) + light::kHemiSpecHlsl + sun::hlsl("t6") + kShader;
-		for (auto [entry, target, out] : { std::tuple<const char *, const char *, ID3DBlob **> { "vs", "vs_5_0", &vs }, { "ps", "ps_5_0", &ps },
-				 { "vs_ground", "vs_5_0", &vs_ground }, { "ps_ground", "ps_5_0", &ps_ground }, { "vs_face", "vs_5_0", &vs_face }, { "ps_face", "ps_5_0", &ps_face } })
-			if (FAILED(hifi::shadercache::compile(compile, source.data(), source.size(), "hifixi_zone_shadow", nullptr, nullptr, entry, target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, out, &errors)))
+		const std::vector<shaderwarm::job> jobs = shadow_shader_jobs();
+		ID3DBlob **const outs[6] = { &vs, &ps, &vs_ground, &ps_ground, &vs_face, &ps_face }; // (in the jobs' order)
+		for (size_t k = 0; k < 6; ++k)
+			if (FAILED(shaderwarm::compile(compile, jobs[k], outs[k], &errors)))
 			{
 				why = std::string("the zone's shadow shader didn't compile: ") + (errors != nullptr ? static_cast<const char *>(errors->GetBufferPointer()) : "?");
 				if (errors != nullptr)

@@ -87,6 +87,7 @@
 #include "../upscale/upscale.hpp"
 #include "../upscale/masks.hpp"
 #include "../framegen/framegen.hpp"
+#include "../host/native_shaders.hpp"
 #include "../host/passes.hpp"
 #include "../host/retire.hpp"
 #include "../render/worldfx_core.hpp"
@@ -97,6 +98,7 @@
 #include "../pack/pack_module.hpp"
 #include "pack_wiring.hpp"               // (the texture pack's consumers and the FSR bias: zones, then characters)
 #include "hangwatch.hpp"
+#include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
@@ -772,7 +774,7 @@ class hifixi final : public IPlugin
 		std::string why;
 		const bool want = hifi::game::charmodel::in();
 		ID3D12Device *const device = worldfx::attached();
-		if (want && !m_nativechars_refused && device != nullptr && !hifi::chars::inject::ready())
+		if (want && hifi::shaderwarm::ready() && !m_nativechars_refused && device != nullptr && !hifi::chars::inject::ready())
 		{
 			if (!hifi::chars::inject::prepare(device, why))
 			{
@@ -815,7 +817,7 @@ class hifixi final : public IPlugin
 	// the same light until there are any. [chars] shine, per-pixel light only: off, nothing is drawn for it.
 	void follow_shine()
 	{
-		const bool on = hifi::game::option_on("chars", "shine", hifi::chars::options::kShineByDefault) &&
+		const bool on = hifi::shaderwarm::ready() && hifi::game::option_on("chars", "shine", hifi::chars::options::kShineByDefault) &&
 			hifi::game::option_on("chars", "perpixel", hifi::chars::options::kPerPixelByDefault);
 		hifi::zone::inject::environment e;
 		const bool lit = hifi::zone::inject::last_environment(e);
@@ -899,7 +901,7 @@ class hifixi final : public IPlugin
 			}
 		}
 		ID3D12Device *const device = worldfx::attached();
-		if (!hifi::game::zonedraw::in() && !m_native_refused && device != nullptr && hifi::game::zoneslot::in())
+		if (!hifi::game::zonedraw::in() && !m_native_refused && device != nullptr && hifi::game::zoneslot::in() && hifi::shaderwarm::ready())
 		{
 			if (!hifi::zone::inject::prepare(device, why) || !hifi::game::zonedraw::start(why))
 			{
@@ -1035,6 +1037,31 @@ class hifixi final : public IPlugin
 		ma::set_native(ma::in() && m_char_flowing && hifi::zone::inject::actors_ready());
 	}
 
+	// The shaders being compiled in the background (the first start after an install or an update): a bar
+	// low in the middle of the screen, gone once they're done. It takes no clicks.
+	static void draw_loading()
+	{
+		const hifi::shadermeter::look l = hifi::shadermeter::read();
+		if (!l.shown)
+			return;
+		const ImVec2 screen = g_gui->GetIO().DisplaySize;
+		const float width = std::clamp(screen.x * 0.28f, 260.0f, 620.0f);
+		g_gui->SetNextWindowPos(ImVec2(screen.x * 0.5f, screen.y * 0.92f), ImGuiCond_Always, ImVec2(0.5f, 1.0f));
+		g_gui->SetNextWindowBgAlpha(0.75f);
+		if (g_gui->Begin("##hifixi_loading", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_AlwaysAutoResize |
+				ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav))
+		{
+			g_gui->Text("HiFi XI is preparing its shaders: %u of %u", l.done, l.total);
+			char percent[16];
+			std::snprintf(percent, sizeof(percent), "%d%%", int(l.fraction * 100.0f));
+			g_gui->PushStyleColor(ImGuiCol_PlotHistogram, ImVec4(0.89f, 0.71f, 0.38f, 1.0f)); // (the menu's accent)
+			g_gui->ProgressBar(l.fraction, ImVec2(width, 0.0f), percent);
+			g_gui->PopStyleColor(1);
+			g_gui->TextDisabled("This happens once after an update. You can play meanwhile.");
+		}
+		g_gui->End();
+	}
+
 	void native_gate()
 	{
 		const bool want = hifi::game::zonedraw::in();
@@ -1075,6 +1102,15 @@ public:
 		hifi::game::zoneslot::set_listener(hifi::game::zonedraw::on_slot);
 		hifi::game::charslot::set_listener(char_slot); // (native characters, and the model actors in the same walk)
 		start();
+		// (the zone's and characters' shaders ahead, before their renderers are made: after an update the game's thread
+		// waited 36 s for them. draw_loading's bar meanwhile)
+		hifi::shaderwarm::start(hifi::native_shader_jobs(), [](size_t compiled, double seconds) {
+			if (compiled == 0)
+				return;
+			char line[160];
+			std::snprintf(line, sizeof(line), "HiFi XI: %zu of the zone's and characters' shaders compiled in the background in %.1f s (kept for the next start)", compiled, seconds);
+			hifi::backend::log(0, line);
+		});
 		hifi::bake::runner::start(hifi::backend::folder());
 		hifi::hangwatch::start(hifi::backend::folder(), hifi::backend::log, hang_context);
 		gpu_crash::add_section(hifi::zone::breadcrumb_report); // (the native zone pass's breadcrumbs in a GPU crash report)
@@ -1446,6 +1482,8 @@ public:
 					g_gui->Text("%s", line.c_str());
 			g_gui->End();
 		}
+		if (g_gui != nullptr)
+			draw_loading();
 		if (m_menu && g_gui != nullptr)
 			hifi::ui::draw_menu(ashita_gui(), &m_menu);
 	}

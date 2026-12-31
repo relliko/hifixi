@@ -6,6 +6,7 @@
 #include "gpu_crash.hpp"
 #include "sun_shadows.hpp"
 #include "../zone/light_split.hpp" // (its word's HLSL and format alone: the blades write it, grass.hlsl ps_light)
+#include "../host/shadermeter.hpp"
 #include <d3dcompiler.h>
 #include <algorithm>
 #include <atomic>
@@ -1901,10 +1902,12 @@ namespace grass
 			std::vector<std::string> errors(kShaderEntryCount);
 			std::vector<char> failed(kShaderEntryCount, 0);
 			std::atomic<size_t> next{ 0 };
+			const size_t metered = hifi::shadermeter::add(kShaderEntryCount, std::vector<float>(kShaderEntryCount, 0.3f).data()); // (for the bar on the screen)
 			const auto work = [&] {
-				for (size_t i; (i = next.fetch_add(1)) < kShaderEntryCount;)
+				for (size_t i; (i = next.fetch_add(1)) < kShaderEntryCount; hifi::shadermeter::finish(metered + i))
 					try // (an exception leaving a thread ends the game)
 					{
+						hifi::shadermeter::start(metered + i);
 						failed[i] = !compile(whole, kShaderEntries[i].entry, kShaderEntries[i].target, code.blobs[i], errors[i]);
 					}
 					catch (...)
