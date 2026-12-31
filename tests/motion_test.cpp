@@ -518,6 +518,75 @@ namespace
 		}
 	}
 
+	// Bones the game has shrunk to nothing (hair and ears under a hat: a real Mithra's 89 to 93): the rest is corrected
+	// as without them, and they stay at nothing. And real characters as the running game had them (build\motion\live_*.bin,
+	// made from research/ffxi-re/data/livechars; skipped when they aren't there)
+	void test_hidden_bones()
+	{
+		mo::skeleton sk;
+		mo::body b;
+		recording r;
+		if (!load_body("mithra", sk, b) || !r.load(kRecordings + "in_mithra_run.bin"))
+			return;
+		const scenes::ground flat("run");
+		auto s1 = std::make_unique<mo::state>(), s2 = std::make_unique<mo::state>();
+		std::memset(s1.get(), 0, sizeof(mo::state)), std::memset(s2.get(), 0, sizeof(mo::state));
+		std::vector<mo::bone> pose, whole(r.bones), out(r.bones);
+		uint32_t did = 0, steps = 0;
+		double off = 0, left = 0;
+		for (uint32_t i = 0; i < r.steps; i += 2, ++steps)
+		{
+			mo::input in;
+			r.fill(i, in);
+			in.sk = &sk, in.b = &b, in.ground = &flat, in.stride = -1, in.dt = i ? 1.0 / 60 : 0;
+			mo::adjust(*s1, in, mo::options(), whole.data());
+			pose.assign(r.pose(i), r.pose(i) + r.bones);
+			for (uint32_t k = 89; k < 94; ++k)
+				std::memset(pose[k].m, 0, 9 * sizeof(float));
+			in.pose = pose.data();
+			did += mo::adjust(*s2, in, mo::options(), out.data());
+			for (uint32_t k = 0; k < r.bones; ++k)
+				if (k >= 89 && k < 94)
+					for (int c = 0; c < 9; ++c)
+						left = std::max<double>(left, std::fabs(out[k].m[c]));
+				else if (k != 65)
+					off = std::max<double>(off, apart(out[k], whole[k]));
+		}
+		check(did == steps && off < 1e-4 && left == 0, "bones shrunk to nothing: corrected in " + std::to_string(did) + " of " + std::to_string(steps) + " frames, as without them to " + num(off * 1000, 2) + " mm");
+
+		for (const char *name : { "20261024-012100_99", "20261024-012100_108", "20261024-012100_107", "20261030-183337_108", "20261030-183419_108", "20261030-183626_108" })
+		{
+			std::ifstream f(kRecordings + "live_" + name + ".bin", std::ios::binary);
+			uint32_t bones = 0;
+			float root[3];
+			if (!f.read(reinterpret_cast<char *>(&bones), 4) || !f.read(reinterpret_cast<char *>(root), 12))
+				continue;
+			std::vector<mo::bone> live(bones), made(bones);
+			f.read(reinterpret_cast<char *>(live.data()), std::streamsize(bones * sizeof(mo::bone)));
+			for (const want_body &w : kBodies)
+			{
+				if (w.bones != bones || std::string(w.name) == "elvaan_f" || !load_body(w.name, sk, b))
+					continue;
+				auto s = std::make_unique<mo::state>();
+				std::memset(s.get(), 0, sizeof(mo::state));
+				mo::input in;
+				in.sk = &sk, in.b = &b, in.pose = live.data();
+				std::memcpy(in.root, root, 12);
+				const float dir[2] = { live[b.legs[0].toe].m[9] - live[b.legs[0].ankle].m[9], live[b.legs[0].toe].m[11] - live[b.legs[0].ankle].m[11] };
+				in.yaw = std::atan2(-dir[1], dir[0]);
+				in.look = true;
+				in.target[0] = root[0] - dir[1] * 20, in.target[1] = root[1] - 1.2f, in.target[2] = root[2] + dir[0] * 20;
+				bool all = true;
+				for (int i = 0; i < 90; ++i)
+				{
+					in.dt = i ? 1.0 / 60 : 0;
+					all = mo::adjust(*s, in, mo::options(), made.data()) && all;
+				}
+				check(all && angle(made[b.head], live[b.head]) > 25, std::string("a real ") + w.name + " from the running game (" + name + "): corrected, its head turns " + num(angle(made[b.head], live[b.head]), 0) + " degrees");
+			}
+		}
+	}
+
 	void test_time()
 	{
 		std::vector<recording> all;
@@ -841,6 +910,7 @@ int main()
 	test_robust();
 	test_steep();
 	test_review();
+	test_hidden_bones();
 	test_time();
 	std::printf("%d passed, %d failed\n", passes, failures);
 	return failures != 0;

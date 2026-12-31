@@ -870,20 +870,24 @@ namespace hifi::motion
 		for (uint32_t i = 0; i < n; ++i)
 		{
 			float rows[9];
+			bool none = false;
 			for (int k = 0; k < 3; ++k)
 			{
 				const float *m = &in.pose[i].m[k * 3];
 				const float l = std::sqrt(m[0] * m[0] + m[1] * m[1] + m[2] * m[2]);
-				if (l < 1e-5f)
-				{
-					s.started = false;
-					return false;
-				}
-				r.scale[i][k] = l;
+				none = none || l < 1e-5f;
+				r.scale[i][k] = l < 1e-5f ? 0.0f : l;
 				for (int c = 0; c < 3; ++c)
-					rows[k * 3 + c] = m[c] / l;
+					rows[k * 3 + c] = l < 1e-5f ? 0.0f : m[c] / l;
 			}
-			r.R[i] = from_rows(rows);
+			// (a bone the game has shrunk to nothing, as hair and ears under a hat: it has no turn of its own and goes with
+			// its parent. A whole body shrunk is left alone)
+			if (none && i <= kTorso)
+			{
+				s.started = false;
+				return false;
+			}
+			r.R[i] = none ? r.R[r.sk.parent[i]] : from_rows(rows);
 			r.P[i] = v3(&in.pose[i].m[9]);
 			r.last[i] = uint8_t(i);
 		}
@@ -906,15 +910,21 @@ namespace hifi::motion
 		const float root_was = s.root[1];
 		std::memcpy(s.root, in.root, sizeof(s.root));
 
-		const float z = in.b->legs[0].length * r.scale[in.b->legs[0].hip][0] / kMithraLeg;
+		// (legs shrunk to nothing have no feet to plant; the body's size from the torso then)
+		bool legs = true;
+		for (const leg &l : in.b->legs)
+			for (uint32_t i = l.toe; i > kTorso; i = in.sk->parent[i])
+				legs = legs && r.scale[i][0] > 0.0f && r.scale[i][1] > 0.0f && r.scale[i][2] > 0.0f;
+		const float z = in.b->legs[0].length * r.scale[legs ? in.b->legs[0].hip : kTorso][0] / kMithraLeg;
 		input lifted = in;
+		lifted.feet = in.feet && legs;
 		{
 			const float speed = std::hypot(in.velocity[0], in.velocity[2]), dt = float(in.dt);
 			if (speed > 0.05f)
 				v3(in.velocity[0] / speed, 0, in.velocity[2] / speed).to(s.way), s.has_way = true;
 			float floor_y = 0, to = 0;
 			v3 normal;
-			const bool on = o.feet && in.feet && in.ground != nullptr && floor_at(in.ground, v3(in.root), floor_y, normal) && std::fabs(floor_y + in.root[1]) < kRideFloor;
+			const bool on = o.feet && lifted.feet && in.ground != nullptr && floor_at(in.ground, v3(in.root), floor_y, normal) && std::fabs(floor_y + in.root[1]) < kRideFloor;
 			s.on_floor = on ? s.on_floor + dt : 0.0f;
 			if (on && (begun || s.on_floor > kRideAfter))
 				to = ride_of(in, s.has_way ? v3(s.way) : turned(v3(1, 0, 0), axis(kY, in.yaw)));

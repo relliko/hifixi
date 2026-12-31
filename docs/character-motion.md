@@ -127,6 +127,7 @@ The witch hat's bending tip in the demo used joints the game doesn't have, made 
   on the walkable ground, such as ships, lifts and jumps. The sign of that last one is feet more than 35 cm from the
   ground found under them.
 - Loose parts and the head keep working where only the feet have to stop.
+- Bones the game shrinks to nothing (hair and ears under a hat) stay so, and the rest is corrected all the same.
 - An emote or a weapon skill keeps its own head too.
 - A run that gets nowhere (against a wall) has the animation's own feet after a tenth of a second.
 

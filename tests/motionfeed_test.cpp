@@ -270,6 +270,20 @@ namespace
 		const bool r1 = mf::apply(0xAC70A000, uintptr_t(a.node.data()), mithra.at(), uintptr_t(a.matrix), bones.data(), uint32_t(bones.size()), seq);
 		const bool r2 = mf::apply(uintptr_t(a.a.data()) + 0x1000000, 0x1230000, 0x1240000, 0x1250000, bones.data(), uint32_t(bones.size()), seq);
 		check(!r1 && !r2 && std::memcmp(bones.data(), a.pose.data(), bones.size() * sizeof(mo::bone)) == 0 && mf::test::get().unread > before, "an actor, a skeleton that can't be read: left alone, counted");
+		// bones shrunk to nothing, as a real character's under a hat; and one the solver won't have isn't counted
+		{
+			actor hat;
+			afresh(&hill);
+			frame();
+			hat.at(standing, 0);
+			for (uint32_t k = 89; k < 94; ++k)
+				std::memset(hat.pose[k].m, 0, 9 * sizeof(float));
+			const bool did_it = hat.draw() && !hat.same() && mf::test::get().adjusted == 1;
+			frame();
+			hat.at(standing, 2);
+			std::memset(hat.pose[1].m, 0, 9 * sizeof(float));
+			check(did_it && !hat.draw() && hat.same() && mf::test::get().adjusted == 0, "hair shrunk to nothing under a hat: corrected; a body shrunk to nothing: left, and not counted as corrected");
+		}
 		// numbers that aren't
 		actor bad;
 		afresh(&hill);

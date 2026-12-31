@@ -77,6 +77,7 @@ namespace hifi::game::motionfeed
 			bool on = false, camera = false;
 			uintptr_t player = 0;
 			uint32_t seq = 0, adjusted = 0, zone = 0;
+			uint32_t left = 0, last_left = 0; // (of those, the ones the solver left as the game had them)
 			float eye[3] = {}, far_at = kFar;
 			double now = 0, last = 0, tick = 0;
 			std::vector<one> known;
@@ -385,6 +386,7 @@ namespace hifi::game::motionfeed
 			const int did = solve(k.s, in, mo::options(), k.out);
 			k.begun = true;
 			k.solved = did == 1;
+			g.left += k.solved ? 0 : 1;
 			if (did < 0)
 			{
 				g.faults++;
@@ -399,7 +401,7 @@ namespace hifi::game::motionfeed
 		{
 			g.known.clear();
 			g.skeletons.clear();
-			g.adjusted = g.last_adjusted = 0;
+			g.adjusted = g.last_adjusted = g.left = g.last_left = 0;
 			g.camera = false;
 			g.far_at = kFar;
 			g.spent = 0;
@@ -438,7 +440,9 @@ namespace hifi::game::motionfeed
 	{
 		if (!g.on)
 			return;
-		if (g.last_adjusted = g.adjusted; g.seq != 0)
+		g.last_left = g.left;
+		g.left = 0;
+		if (g.last_adjusted = g.adjusted - std::min(g.adjusted, g.last_left); g.seq != 0)
 			g.cost[g.costs++ % 300] = float(double(g.spent));
 		g.spent = 0;
 		g.adjusted = 0;
@@ -492,14 +496,16 @@ namespace hifi::game::motionfeed
 	{
 		if (!g.on)
 			return "character motion: off (/hifi nativechars motion on)";
+		if (g.costs < 2)
+			return "character motion: on, just started: ask again in a moment";
 		LARGE_INTEGER f;
 		QueryPerformanceFrequency(&f);
 		std::vector<float> cost(g.cost, g.cost + std::min(g.costs, 300u));
 		std::sort(cost.begin(), cost.end());
 		const double ms = 1000.0 / double(f.QuadPart);
 		char t[320];
-		std::snprintf(t, sizeof(t), "character motion: on, %u characters adjusted (%zu about), to %.0f yalms; %.3f ms a frame, %.3f at most in the last %zu; ground: %s; %llu couldn't be read, %llu failed",
-			g.last_adjusted, g.known.size(), g.far_at, cost.empty() ? 0.0 : cost[cost.size() / 2] * ms, cost.empty() ? 0.0 : cost.back() * ms, cost.size(),
+		std::snprintf(t, sizeof(t), "character motion: on, %u characters corrected, %u left as the game has them (%zu about), to %.0f yalms; %.3f ms a frame, %.3f at most in the last %zu; ground: %s; %llu couldn't be read, %llu failed",
+			g.last_adjusted, g.last_left, g.known.size(), g.far_at, cost.empty() ? 0.0 : cost[cost.size() / 2] * ms, cost.empty() ? 0.0 : cost.back() * ms, cost.size(),
 			g.ground != nullptr ? g.ground->status().c_str() : "none", static_cast<unsigned long long>(g.unread), static_cast<unsigned long long>(g.faults));
 		return t;
 	}
@@ -513,7 +519,7 @@ namespace hifi::game::motionfeed
 
 	namespace test
 	{
-		counts get() { return { g.adjusted, uint32_t(g.known.size()), g.unread, g.faults }; }
+		counts get() { return { g.adjusted - std::min(g.adjusted, g.left), uint32_t(g.known.size()), g.unread, g.faults }; }
 		void set_clock(double (*s)()) { g.clock = s; }
 		void set_ground(const motion::surface *s) { g.made = s; }
 		void set_apply(apply_fn f) { g.instead = f; }
