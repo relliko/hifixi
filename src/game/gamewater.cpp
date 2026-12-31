@@ -26,6 +26,7 @@
  */
 
 #include "gamewater.hpp"
+#include "../render/open_sea.hpp"
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
@@ -422,16 +423,23 @@ namespace hifi::game::gamewater
 			why = "drawn: World FX has no water for zone " + std::to_string(zone);
 		else if (!setting_on("Water", true))
 			why = "drawn: World FX's Water setting is off";
+		// (Jeuno's open sea, World FX's own to the horizon: the game's sheets go with it, water file or not)
+		const bool sea = g.off && hifi::open_sea::find(zone) != nullptr && !folder.empty() && setting_on("Water", true) && setting_on("WaterSea", true);
 		std::string err;
 		g_feet.why = hide_feet(why.empty(), err) ? std::string() : err;
 		std::string list; // (the names, 4 bytes each)
 		if (why.empty())
 		{
 			const water_meshes *w = meshes_for(zone);
-			if (w == nullptr)
+			if (w == nullptr && !sea)
 				why = "drawn: no water meshes known for zone " + std::to_string(zone);
-			else
+			else if (w != nullptr)
 				list.assign(w->names, size_t(std::min<uint32_t>(w->count, gw::max)) * 4);
+		}
+		if (sea && list.size() / 4 + hifi::open_sea::kSheetCount <= gw::max)
+		{
+			why.clear();
+			list.append(hifi::open_sea::kSheets, size_t(hifi::open_sea::kSheetCount) * 4);
 		}
 		if (why.empty() && !g.routed)
 		{

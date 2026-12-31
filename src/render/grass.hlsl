@@ -2264,8 +2264,8 @@ void sun_ps(float4 pos : SV_Position)
 // The pass's parameters, in t2 (where the grass has its actors): [0] toward the sun (world), glint strength;
 // [1] the sky's colour when none is on screen, reflection strength; [2] ripples, depth tint, seconds, the
 // water's draw distance; [3] the sun's colour, w flags: 1 when [4] holds the zone's fog colour (the world's
-// clear), 2 when there are rings (older add-ons send 0 and nothing past [3]), 4 when [6] and [7] hold the game's
-// fog (its colour; where it starts and ends, yalms of view depth, and 1 / (end - start)); [5] how many rings, how
+// clear; its w 1 with an open sea: the sky's colour at the horizon, which that fades into), 2 when there are rings
+// (older add-ons send 0 and nothing past [3]), 4 when [6] and [7] hold the game's fog (its colour; where it starts and ends, yalms of view depth, and 1 / (end - start)); [5] how many rings, how
 // strong; from [8], two each (see rings)
 struct water_v2p
 {
@@ -2281,7 +2281,8 @@ water_v2p water_vs(uint vid : SV_VertexID)
 	uint corner = vid + asuint(blade.w);
 	float4 c = blades[corner * 2], s = blades[corner * 2 + 1];
 	water_v2p o;
-	o.world = float3(c.x, s.x, c.z);
+	// (an open sea's rim, its edge 9: at the camera's height, the horizon itself: open_sea.hpp)
+	o.world = float3(c.x, s.y > 8.5 ? min(s.x, eye.y) : s.x, c.z);
 	o.pos = mul(float4(o.world, 1.0), view_proj);
 	o.edge = s.y;
 	o.flow = s.zw;
@@ -2623,6 +2624,9 @@ float4 water_ps(water_v2p i) : SV_Target
 
 	// (the rings' tops catch a little more light, so they show where little is reflected: near, from above)
 	float3 water = (lerp(under, mirrored, fresnel) + sun_colour.rgb * glint) * (1.0 + 0.18 * crest);
+	// An open sea ([4].w: Jeuno's, docs/jeuno-sea.md) far out: the air between, up to the sky's own colour at the horizon
+	// ([4]), where the two meet without a line. Next to nothing near: 1% at 65 yalms, 5% at 220, 63% at 2,200
+	float air = actors[4].w > 0.5 ? 1.0 - exp(-pow(along / 2200.0, 1.3)) : 0.0;
 	// The game's fog over the water, as over the scenery around it (flag 4). What's seen through the surface is the
 	// game's own colour, fogged already (at the bed's depth, about the surface's): that part isn't fogged twice.
 	if ((uint(sun_colour.w + 0.5) & 4u) != 0)
@@ -2630,8 +2634,10 @@ float4 water_ps(water_v2p i) : SV_Target
 		float3 fog = actors[6].rgb;
 		float4 h = actors[7];
 		float clear = saturate((h.y - w) * h.z);
+		fog = lerp(fog, actors[4].rgb, air);
 		water = lerp(fog, water, clear) + (1.0 - clear) * (1.0 - fresnel) * kept * (game_under - fog);
 	}
+	water = lerp(water, actors[4].rgb, air);
 	return part == 2 ? float4(water, fade) : float4(lerp(seen, water, fade), 1.0);
 }
 

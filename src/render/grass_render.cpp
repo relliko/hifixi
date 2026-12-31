@@ -1484,6 +1484,33 @@ namespace grass
 		return true;
 	}
 
+	bool make_open_sea(uint32_t zone, blade_file &out)
+	{
+		out = {};
+		const hifi::open_sea::zone_sea *const s = hifi::open_sea::find(zone);
+		if (s == nullptr)
+			return false;
+		// (rings each 1.35 times the last, 64 sides: near ones small, so a corner's never far off beside a pixel's view)
+		constexpr int kSides = 64;
+		constexpr float kFirst = 60.0f, kGrow = 1.35f;
+		auto corner = [&](float r, int k) {
+			const float a = 6.2831853f * float(k % kSides) / float(kSides);
+			const float c[8] = { s->x + r * std::cos(a), s->y + 30.0f, s->z + r * std::sin(a), 200.0f, s->y,
+				r >= hifi::open_sea::kReach ? hifi::open_sea::kRim : 8.0f, 0.0f, 0.0f };
+			out.blades.insert(out.blades.end(), c, c + 8);
+		};
+		for (float r0 = 0.0f, r1 = kFirst; r0 < hifi::open_sea::kReach; r0 = r1, r1 = std::min(r1 * kGrow, hifi::open_sea::kReach))
+			for (int k = 0; k < kSides; ++k)
+			{
+				corner(r0, k), corner(r1, k), corner(r1, k + 1);
+				if (r0 > 0.0f)
+					corner(r0, k), corner(r1, k + 1), corner(r0, k + 1);
+			}
+		out.zone = zone;
+		out.stride = 8;
+		return true;
+	}
+
 	bool read_wet_file(const wchar_t *path, wet_file &out, std::string &error)
 	{
 		out = {};
@@ -5586,7 +5613,7 @@ namespace grass
 		const bool sea = !only_blades && l.water && l.sea && _sea != nullptr;
 		const bool water_shade = !only_blades && l.water && (_water != nullptr || sea);
 		const bool water = !only_blades && (l.water || l.water_debug) && (_water != nullptr || sea);
-		const float sea_reach = std::isfinite(l.sea_distance) ? std::clamp(l.sea_distance, 0.0f, 20000.0f) : 0.0f;
+		const float sea_reach = std::isfinite(l.sea_distance) ? std::clamp(l.sea_distance, 0.0f, hifi::open_sea::kDrawn) : 0.0f;
 		const float water_reach = sea ? std::max(l.water_distance, sea_reach) : l.water_distance;
 		// Fireflies: as many as the setting and their hours say, fewer in weather they don't fly in (none in rain, snow,
 		// a dust or sand storm, gloom, or a wind much over a breeze)
@@ -6514,12 +6541,35 @@ namespace grass
 					// two float4s each, the add-on's 8 floats as they are; 4 the game's fog in [6] and [7], as in the
 					// actors' buffer)
 					const uint32_t ripple_count = l.ripples != nullptr ? std::min<uint32_t>(l.ripple_count, kMaxRipples) : 0;
+					// ([4]: the sky's colour along the horizon, w 1 with an open sea: the water fades into it far out. Where the
+					// add-on paints the sky, the colour it paints there (sky_paint, weather_sky at the horizon, without the clouds),
+					// so the sea meets it with no line; else the world's clear)
+					float horizon[3] = { l.fog[0], l.fog[1], l.fog[2] };
+					const bool painted = l.dome.on && stats.sky;
+					const bool open_sea = sea_here && l.open_sea && (painted || l.fog_known);
+					if (open_sea && painted)
+					{
+						auto over = [&](const float *c, float a) {
+							for (int k = 0; k < 3; ++k)
+								horizon[k] += (c[k] - horizon[k]) * std::clamp(a, 0.0f, 1.0f);
+						};
+						for (int k = 0; k < 3; ++k)
+							horizon[k] = std::isfinite(l.dome.stops[0][k]) ? std::clamp(l.dome.stops[0][k], 0.0f, 255.0f) / 255.0f : 0.0f;
+						if (wx_sky)
+						{
+							for (float &c : horizon)
+								c *= 1.0f - part(l.wx.sky_dark, 1.0f);
+							over(l.wx.veil_colour, part(l.wx.cloud_veil, 1.0f));
+							over(l.wx.dust_colour, 0.7f * part(l.wx.dust, 1.0f));
+							over(l.wx.gloom_colour, 0.6f * part(l.wx.gloom, 2.0f));
+						}
+					}
 					float params[kWaterParamBytes / 4] = {
 						l.sun[0], l.sun[1], l.sun[2], l.glint * weather_sun,
 						l.sky[0], l.sky[1], l.sky[2], l.water_reflect,
 						l.water_ripples, l.water_tint, l.time, water_reach,
 						l.sun_color[0], l.sun_color[1], l.sun_color[2], float((l.fog_known ? 1 : 0) | 2 | (haze ? 4 : 0)),
-						l.fog[0], l.fog[1], l.fog[2], 0.0f,
+						horizon[0], horizon[1], horizon[2], open_sea ? 1.0f : 0.0f,
 						float(ripple_count), l.water_rings, rain ? rain_amount * std::clamp(l.rain_rings, 0.0f, 2.0f) : 0.0f, 0.0f,
 						haze_params[0], haze_params[1], haze_params[2], haze_params[3],
 						haze_params[4], haze_params[5], haze_params[6], haze_params[7] };

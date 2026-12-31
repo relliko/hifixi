@@ -14,6 +14,7 @@
 
 #pragma once
 
+#include "open_sea.hpp"
 #include "vistest.hpp"
 #include <d3d12.h>
 #include <cstdint>
@@ -61,6 +62,9 @@ namespace grass
 	// big sheets, drawn whole. Read into out as a water file with no cells (stride 8); sheets: how many. "no file for this
 	// zone" when there's none (a zone the bake keeps none for has a .none file instead: the same).
 	bool read_sea_file(const wchar_t *path, blade_file &out, uint32_t &sheets, std::string &error);
+	// The open sea of a zone World FX draws the whole sea of itself (open_sea.hpp: Jeuno's), as read_sea_file gives one:
+	// a single flat surface of rings round the game's sheets' middle out to the horizon. False for any other zone.
+	bool make_open_sea(uint32_t zone, blade_file &out);
 
 	// Casters for the sun's shadow map as one triangle soup (upload_shadow), for a host with no zone of its own to draw
 	// them (set_zone_casters: HiFi XI draws its own; this is what the offline tests draw their cascades from, and what
@@ -303,6 +307,8 @@ namespace grass
 		// reaches as far, so nothing changes where one would have faded out
 		bool sea = true;
 		float sea_distance = 1000.0f;
+		// The sea is a zone's open sea (make_open_sea): far out the water fades into the sky's colour at the horizon
+		bool open_sea = false;
 		float sky[3] = { 0.4f, 0.52f, 0.66f };
 		float glint = 0.0f;
 		float sun_color[3] = { 1.0f, 0.95f, 0.85f };
