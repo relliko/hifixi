@@ -195,6 +195,9 @@ namespace
 		for (int i = 0; i < 2; ++i)
 			for (int k = 0; k < 2; ++k)
 				b.legs[i].least[k] = (stands[i][k] + 1.0f) / 57.29578f, b.legs[i].most[k] = (stands[i][k] + 62.0f) / 57.29578f;
+		for (uint32_t c = 0; c < b.chain_count; ++c) // (its livelier tail)
+			if (b.chains[c].kind == mo::part::tail)
+				b.chains[c].stiff = 260, b.chains[c].drag = 30, b.chains[c].push = 12, b.chains[c].fastest = 1e6f;
 		for (const char *scene : list)
 		{
 			recording r;
@@ -230,7 +233,8 @@ namespace
 						for (uint32_t k = 0; k < b.chains[c].count; ++k)
 							tip = std::max(tip, apart(p.out[n][b.chains[c].bone[k]], r.demo(p.at[n])[b.chains[c].bone[k]]));
 			}
-			check(p.left_alone == 0 && far < 0.01f && turn < 1.0f, std::string("the demo's ") + scene + " (" + which + "): furthest " + num(far * 100, 2) + " cm (bone " + std::to_string(far_bone) + " at " +
+			// (looking at something, the demo's head stopped as short of it as the animation holds the head low: 5 degrees)
+			check(p.left_alone == 0 && far < 0.01f && turn < (std::string(scene) == "look" ? 6.0f : 1.0f), std::string("the demo's ") + scene + " (" + which + "): furthest " + num(far * 100, 2) + " cm (bone " + std::to_string(far_bone) + " at " +
 				num(far_at / 120.0, 2) + " s), " + num(turn, 2) + " degrees (bone " + std::to_string(turn_bone) + " at " + num(turn_at / 120.0, 2) + " s)");
 			if (head_and_loose)
 				check(tip < 0.02f, std::string("  its loose parts: furthest ") + num(tip * 100, 2) + " cm");
@@ -348,6 +352,217 @@ namespace
 					check(worst < 0.03f * scale, "  its toes on the ground, " + num(worst * 100, 1) + " cm off");
 				}
 			}
+		}
+	}
+
+	mo::bone turned_about(const mo::bone &x, const float o[3], float a) // (about +y through o)
+	{
+		mo::bone r = x;
+		const float c = std::cos(a), s = std::sin(a);
+		for (int k = 0; k < 4; ++k)
+		{
+			const float px = x.m[k * 3] - (k == 3 ? o[0] : 0), pz = x.m[k * 3 + 2] - (k == 3 ? o[2] : 0);
+			r.m[k * 3] = px * c + pz * s + (k == 3 ? o[0] : 0), r.m[k * 3 + 2] = -px * s + pz * c + (k == 3 ? o[2] : 0);
+		}
+		return r;
+	}
+	void facing(const mo::bone &head, const mo::body &b, float &yaw, float &up)
+	{
+		float d[3] = {};
+		for (int k = 0; k < 3; ++k)
+			d[k] = b.face[0] * head.m[k] + b.face[1] * head.m[3 + k] + b.face[2] * head.m[6 + k];
+		yaw = std::atan2(-d[2], d[0]) * 57.29578f, up = std::atan2(-d[1], std::hypot(d[0], d[2])) * 57.29578f;
+	}
+
+	void test_head_and_loose()
+	{
+		mo::skeleton sk;
+		mo::body b;
+		for (const want_body &w : kBodies)
+		{
+			recording r;
+			if (!load_body(w.name, sk, b) || !r.load(kRecordings + "in_" + w.name + "_run.bin"))
+				continue;
+			float yaw, up;
+			facing(r.pose(0)[b.head], b, yaw, up);
+			check(std::fabs(yaw) < 25 && std::fabs(up) < 25, std::string(w.name) + ": standing, the head looks ahead (" + num(yaw, 1) + ", " + num(up, 1) + " degrees)");
+		}
+		load_body("mithra", sk, b);
+		golden(sk, b, "all", { "run", "rocks", "hill", "duel", "moving", "look" }, mo::options(), true);
+
+		recording duel, run;
+		if (!duel.load(kRecordings + "in_mithra_duel.bin") || !run.load(kRecordings + "in_mithra_run.bin"))
+			return;
+		const scenes::ground flat("run");
+		auto s = std::make_unique<mo::state>();
+		std::vector<mo::bone> out(run.bones), other(run.bones), held(run.bones);
+		mo::input in;
+		const auto begin = [&](const recording &r, uint32_t i) {
+			in = mo::input();
+			r.fill(i, in);
+			in.sk = &sk, in.b = &b, in.ground = &flat, in.dt = 1.0 / 120;
+			in.velocity[0] = in.velocity[1] = in.velocity[2] = 0;
+		};
+		mo::options no_head;
+		no_head.head = no_head.loose = false;
+		for (float swing : { 0.0f, 1.0f })
+			for (float height : { 0.3f, 3.5f })
+			{
+				begin(duel, 60);
+				in.moving = 0, in.swing = swing, in.swing_legs = 0, in.look = true, in.fighting = true;
+				in.target[0] = in.root[0] + 2, in.target[1] = in.root[1] - height, in.target[2] = in.root[2];
+				*s = mo::state();
+				mo::adjust(*s, in, no_head, out.data());
+				const float a = angle(out[b.chest], in.pose[b.chest]), rise = in.pose[b.neck].m[9] - out[b.neck].m[9];
+				check(swing == 0 ? a < 0.1f : a > 5 && a < 15.1f && (height > 1) == (rise > 0), std::string(swing == 0 ? "no swing" : "a swing") + " at something " + num(height, 1) + " tall: the chest tilts " + num(a, 1) + " degrees" + (swing == 0 ? "" : rise > 0 ? ", back" : ", forward"));
+			}
+		mo::options only_head;
+		only_head.loose = only_head.feet = only_head.body = false;
+		const auto watch = [&](float degrees, float seconds, float &yaw, float &up) { // (a target that many degrees round to the side, 2 yalms off, 1.4 up)
+			const float a = degrees / 57.29578f + in.yaw;
+			in.target[0] = in.root[0] + 2 * std::cos(a), in.target[1] = in.root[1] - 1.4f, in.target[2] = in.root[2] - 2 * std::sin(a);
+			for (int n = 0; n < int(seconds * 120); ++n)
+				mo::adjust(*s, in, only_head, out.data());
+			facing(out[b.head], b, yaw, up);
+			yaw = std::remainder(yaw - in.yaw * 57.29578f, 360.0f);
+		};
+		begin(run, 0);
+		in.look = true;
+		*s = mo::state();
+		float yaw, up, base, most = 0, least = 999;
+		facing(in.pose[b.head], b, base, up);
+		watch(50, 2, yaw, up);
+		check(std::fabs(yaw - 50) < 6, "a target at 50 degrees: the head at " + num(yaw, 1));
+		watch(170, 2, yaw, up);
+		for (float a = 170; a <= 190; a += 0.5f)
+			watch(a, 0.05f, yaw, up), most = std::max(most, yaw), least = std::min(least, yaw);
+		check(most < 92 + std::fabs(base) && least > 60, "round behind, 170 to 190 degrees: the head stays on its side, " + num(least, 1) + " to " + num(most, 1));
+		// the game's own look half way there already
+		watch(40, 2, yaw, up);
+		held.assign(in.pose, in.pose + run.bones);
+		for (uint32_t k = b.neck; k < run.bones; ++k)
+			for (uint32_t p = k;; p = sk.parent[p])
+			{
+				if (p == b.neck)
+				{
+					held[k] = turned_about(in.pose[k], &in.pose[b.neck].m[9], 25 / 57.29578f);
+					break;
+				}
+				if (p < b.neck)
+					break;
+			}
+		in.pose = held.data();
+		float with_look;
+		watch(40, 2, with_look, up);
+		check(std::fabs(with_look - 40) < 6, "with the game's own look of 25 degrees in the pose: the head at " + num(with_look, 1) + ", without at " + num(yaw, 1));
+		// nothing to look at, turning: the head goes first
+		begin(run, 0);
+		*s = mo::state();
+		mo::options body_and_head;
+		body_and_head.loose = body_and_head.feet = false;
+		mo::adjust(*s, in, body_and_head, out.data());
+		in.yaw += 1.2f;
+		for (uint32_t k = 0; k < run.bones; ++k)
+			held[k] = turned_about(run.pose(0)[k], in.root, 1.2f);
+		in.pose = held.data();
+		float ahead = 0;
+		for (int n = 0; n < 24; ++n)
+		{
+			mo::adjust(*s, in, body_and_head, out.data());
+			float h, u;
+			facing(out[b.head], b, h, u);
+			ahead = std::max(ahead, h - base - s->yaw * 57.29578f);
+		}
+		check(ahead > 4, "a turn: the head up to " + num(ahead, 1) + " degrees ahead of the body");
+
+		double worst_tail = 0;
+		for (const want_body &w : kBodies)
+		{
+			if (!load_body(w.name, sk, b))
+				continue;
+			double tail = 0, under = 0, in_leg = 0;
+			for (const char *scene : scenes::kScenes)
+			{
+				recording r;
+				if (!r.load(kRecordings + "in_" + w.name + "_" + scene + ".bin"))
+					continue;
+				const scenes::ground g(scene);
+				how h;
+				h.measured = true;
+				const played p = play(r, sk, b, &g, h);
+				tail = std::max(tail, measure(r, &p, sk, b, g).tail);
+				for (size_t n = 60; n < p.out.size(); ++n)
+					for (uint32_t c = 0; c < b.chain_count; ++c)
+						for (uint32_t k = 1; k < b.chains[c].count; ++k)
+						{
+							const mo::bone &x = p.out[n][b.chains[c].bone[k]], &was = r.pose(p.at[n])[b.chains[c].bone[k]];
+							float y, nn[3];
+							g.at(&x.m[9], y, nn);
+							float y0;
+							g.at(&was.m[9], y0, nn);
+							under = std::max<double>(under, (x.m[10] - y) - std::max(0.0f, was.m[10] - y0));
+							if (b.chains[c].kind != mo::part::cloth)
+								continue;
+							for (const mo::leg &l : b.legs)
+							{
+								const uint8_t ks = l.knee[l.knees - 1], ends[3] = { l.hip, ks, l.ankle };
+								const auto depth = [&](const mo::bone *f, const mo::bone &q, int part) {
+									const float *a = &f[ends[part]].m[9], *e = &f[ends[part + 1]].m[9], *o = &q.m[9];
+									float w2 = 0, d = 0;
+									for (int i = 0; i < 3; ++i)
+										w2 += (e[i] - a[i]) * (e[i] - a[i]), d += (o[i] - a[i]) * (e[i] - a[i]);
+									d = std::clamp(d / w2, 0.0f, 1.0f);
+									float s2 = 0;
+									for (int i = 0; i < 3; ++i)
+										s2 += std::pow(o[i] - a[i] - (e[i] - a[i]) * d, 2.0f);
+									return (part ? 0.06f : 0.085f) * l.length / 0.834f - std::sqrt(s2);
+								};
+								for (int part = 0; part < 2; ++part)
+									in_leg = std::max<double>(in_leg, depth(p.out[n].data(), x, part) - std::max(0.0f, depth(r.pose(p.at[n]), was, part)));
+							}
+						}
+			}
+			worst_tail = std::max(worst_tail, tail);
+			check(tail < 12, std::string(w.name) + ": the tail's end at most " + num(tail, 1) + " yalms a second");
+			check(under < 0.01 && in_leg < 0.01, std::string(w.name) + ": loose parts at most " + num(under * 100, 1) + " cm further under the ground, " + num(in_leg * 100, 1) + " cm further into a leg than the game's");
+		}
+	}
+
+	void test_time()
+	{
+		std::vector<recording> all;
+		mo::skeleton sk[7];
+		mo::body b[7];
+		int n = 0;
+		for (const want_body &w : kBodies)
+		{
+			recording r;
+			if (load_body(w.name, sk[n], b[n]) && r.load(kRecordings + "in_" + w.name + "_" + scenes::kScenes[n] + ".bin"))
+				all.push_back(std::move(r)), n++;
+		}
+		if (n != 7)
+			return;
+		for (int hz : { 60, 30 })
+		{
+			std::vector<mo::state> s(24);
+			std::vector<mo::bone> out(mo::kMaxBones);
+			std::vector<double> took;
+			const scenes::ground g("run"); // (the ground is timed where it is: the game's)
+			for (uint32_t frame = 0; frame < 1000; ++frame)
+			{
+				const auto start = std::chrono::steady_clock::now();
+				for (uint32_t c = 0; c < 24; ++c)
+				{
+					const recording &r = all[c % 7];
+					mo::input in;
+					r.fill((frame * (120 / hz) + c * 40) % r.steps, in);
+					in.sk = &sk[c % 7], in.b = &b[c % 7], in.ground = &g, in.stride = -1, in.dt = 1.0 / hz;
+					mo::adjust(s[c], in, mo::options(), out.data());
+				}
+				took.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+			}
+			std::sort(took.begin(), took.end());
+			check(took[500] < (hz == 60 ? 0.4 : 0.8), "24 characters at " + std::to_string(hz) + " frames a second: " + num(took[500]) + " ms a frame (1 in 100 over " + num(took[990]) + ")");
 		}
 	}
 
@@ -526,8 +741,10 @@ int main()
 {
 	test_bodies();
 	test_feet();
+	test_head_and_loose();
 	test_stops();
 	test_robust();
+	test_time();
 	std::printf("%d passed, %d failed\n", passes, failures);
 	return failures != 0;
 }

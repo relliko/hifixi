@@ -9,7 +9,8 @@ namespace hifi::motion
 	{
 		constexpr float kDeg = 3.14159265358979f / 180.0f;
 
-		// The numbers of the approved demo (research/motion-demo/index.html, CHAINS)
+		// The numbers of the approved demo (research/motion-demo/index.html, CHAINS); the tail calmer than its (stiff 260,
+		// drag 30, push 12, as fast as it likes: its end reached 20 yalms a second when a leg caught it)
 		chain row(part kind, std::initializer_list<uint8_t> bones, uint8_t end = 0, float tip = 0.0f)
 		{
 			chain c;
@@ -19,7 +20,7 @@ namespace hifi::motion
 			c.end = end;
 			switch (kind)
 			{
-			case part::tail: c.tip = 0.11f, c.stiff = 260.0f, c.drag = 30.0f, c.gravity = 1.0f, c.radius = 0.035f, c.limit_deg = 14.0f, c.push = 12.0f; break;
+			case part::tail: c.tip = 0.11f, c.stiff = 260.0f, c.drag = 45.0f, c.gravity = 1.0f, c.radius = 0.035f, c.limit_deg = 14.0f, c.push = 9.0f, c.fastest = 4.0f; break;
 			case part::cloth: c.tip = 0.15f, c.stiff = 120.0f, c.drag = 10.0f, c.gravity = 9.0f, c.radius = 0.03f, c.limit_deg = 48.0f, c.push = 11.0f; break;
 			case part::hair: c.tip = 0.07f, c.stiff = 170.0f, c.drag = 11.0f, c.gravity = 3.0f, c.radius = 0.01f, c.limit_deg = 40.0f, c.push = 9.0f; break;
 			}
@@ -38,6 +39,29 @@ namespace hifi::motion
 			}
 		}
 		void add(body &b, const chain &c) { b.chains[b.chain_count++] = c; }
+
+		// A world direction of the rest pose (it stands upright, looking along +x) in bone i's own axes
+		void own_axes(const skeleton &s, uint32_t i, const float world[3], float out[3])
+		{
+			float v[3] = { world[0], world[1], world[2] };
+			uint8_t up[kMaxBones];
+			uint32_t n = 0;
+			for (uint32_t b = i;; b = s.parent[b])
+			{
+				up[n++] = uint8_t(b);
+				if (b == 0)
+					break;
+			}
+			while (n-- > 0) // (from the root down: v turned back by each bone's rest turn)
+			{
+				const float *q = s.rest_q[up[n]], l = std::sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
+				const float x = -q[0] / l, y = -q[1] / l, z = -q[2] / l, w = q[3] / l;
+				const float tx = 2 * (y * v[2] - z * v[1]), ty = 2 * (z * v[0] - x * v[2]), tz = 2 * (x * v[1] - y * v[0]);
+				const float r[3] = { v[0] + w * tx + y * tz - z * ty, v[1] + w * ty + z * tx - x * tz, v[2] + w * tz + x * ty - y * tx };
+				v[0] = r[0], v[1] = r[1], v[2] = r[2];
+			}
+			out[0] = v[0], out[1] = v[1], out[2] = v[2];
+		}
 
 		struct entry
 		{
@@ -135,6 +159,11 @@ namespace hifi::motion
 			flaps(out, { 30, 31, 32, 35 });
 			break;
 		}
+		const float ahead[3] = { 1, 0, 0 }, down[3] = { 0, 1, 0 };
+		own_axes(s, out.head, ahead, out.face);
+		for (uint32_t c = 0; c < out.chain_count; ++c)
+			if (out.chains[c].hang)
+				own_axes(s, out.chains[c].bone[0], down, out.chains[c].down);
 		return true;
 	}
 }

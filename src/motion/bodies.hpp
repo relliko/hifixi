@@ -25,7 +25,9 @@ namespace hifi::motion
 		part kind = part::cloth;
 		uint8_t bone[8] = {}, count = 0, end = 0;
 		bool hang = false;
+		float down[3] = {};                 // (hang: that way, in the bone's own axes)
 		float tip = 0.0f, stiff = 0.0f, drag = 0.0f, gravity = 0.0f, radius = 0.0f, limit_deg = 0.0f, push = 0.0f;
+		float fastest = 1e6f;               // yalms a second against the body, whatever pushes it (a leg, the ground)
 	};
 
 	struct body
@@ -33,6 +35,7 @@ namespace hifi::motion
 		const char *name = "";
 		leg legs[2];                                     // attachment slots 9 and 8's
 		uint8_t chest = 0, neck = 0, head = 0;           // slots 7 and 3's, and the neck's child
+		float face[3] = {};                              // the way the head looks, in its own axes
 		chain chains[12];
 		uint32_t chain_count = 0;
 	};

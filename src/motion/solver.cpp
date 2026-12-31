@@ -507,6 +507,8 @@ namespace hifi::motion
 						return len(p + turned(arm[l.knees], q));
 					};
 					const v3 hip = r.P[l.hip], to = at - hip;
+					// (by halving: near straight the length has its peak just inside the knees' limit, and a quicker search
+					// falls to the wrong side of it)
 					const float d = std::clamp(len(to), size(3.0f), size(-3.0f));
 					float a = -3.0f, c = 3.0f;
 					for (int k = 0; k < 18; ++k)
@@ -514,8 +516,9 @@ namespace hifi::motion
 						const float m = (a + c) * 0.5f;
 						(size(m) > d ? a : c) = m;
 					}
+					const float more = (a + c) * 0.5f;
 					for (int k = 0; k < l.knees; ++k)
-						r.set_local(l.knee[k], r.bent(l.knee[k], bend(k, (a + c) * 0.5f)));
+						r.set_local(l.knee[k], r.bent(l.knee[k], bend(k, more)));
 					const quat swing = arc(r.P[l.ankle] - hip, to);
 					const float far = angle_between(swing, quat());
 					r.turn(l.hip, far > kHipSwing ? slerp(quat(), swing, kHipSwing / far) : swing);
@@ -527,6 +530,161 @@ namespace hifi::motion
 					if (share < 1.0f)
 						q = slerp(w.own, q, share);
 					r.set_local(l.ankle, q);
+				}
+			}
+
+			// The swing goes where what's fought stands, and the eyes stay on it; walking, the eyes lead
+			void look()
+			{
+				const quat lean_back = tilted ? slerp(quat(), inverse(tilt), 0.6f) : quat();
+				const uint32_t chest = r.b.chest, neck = r.b.neck, head = r.b.head;
+				const v3 target(in.target);
+				const bool fight = in.fighting && in.look;
+				if (fight && o.body && in.swing > 0.0f)
+				{
+					// its middle against the height a swing comes in at
+					const float up = root.y - target.y - 0.75f - 1.05f * z;
+					const float pitch = std::clamp(std::atan2(up, 1.4f), -0.35f, 0.35f);
+					r.turn(chest, axis(side, -pitch * 0.75f * std::min(1.0f, in.swing)));
+				}
+				float ya = 0, pi = 0;
+				const auto yaw_of = [](const v3 &d) { return std::atan2(-d.z, d.x); };
+				const auto up_of = [](const v3 &d) { return std::atan2(-d.y, std::hypot(d.x, d.z)); };
+				if (o.head && in.look)
+				{
+					// (from where the pose looks already: the game's own look is in it)
+					const v3 now = turned(v3(r.b.face), r.R[head]), to = unit(target - r.P[head]);
+					ya = wrap(yaw_of(to) - yaw_of(now));
+					pi = up_of(to) - up_of(now);
+					// what goes round behind is followed on the side the head is on already
+					if (std::fabs(ya) > 120.0f * kDeg && std::fabs(s.head_yaw.x) > 0.2f && ya * s.head_yaw.x < 0)
+						ya = -ya;
+					if (fight)
+						ya = std::clamp(ya, -0.95f, 0.95f) * 0.85f, pi = std::clamp(pi, -0.5f, 0.5f) * 0.7f;
+				}
+				else if (o.head)
+					ya = wrap(in.yaw - yaw);
+				if (!fight)
+					ya = std::clamp(ya, -88.0f * kDeg, 88.0f * kDeg), pi = std::clamp(pi, -32.0f * kDeg, 38.0f * kDeg);
+				ya = pull(s.head_yaw, ya, 9.0f, t);
+				pi = pull(s.head_pitch, pi, 9.0f, t);
+				if (!o.head)
+					return;
+				const auto part = [&](uint32_t b, float share, float before) {
+					const v3 about = before > 0.0f ? turned(side, axis(kY, ya * before)) : side;
+					r.turn(b, axis(about, -pi * share) * axis(kY, ya * share));
+				};
+				if (fight)
+				{
+					part(neck, 0.4f, 0.0f);
+					part(head, 0.6f, 0.0f);
+					return;
+				}
+				part(chest, 0.22f, 0.22f);
+				part(neck, 0.33f, 0.55f);
+				part(head, 0.45f, 1.0f);
+				if (tilted)
+					r.turn(head, lean_back); // (the head stays level)
+			}
+
+			// The tail, the flaps, the hair: carried along with the body, they feel its pushes and turns and settle
+			void loose()
+			{
+				if (!o.loose)
+				{
+					s.has_tips = false;
+					return;
+				}
+				const v3 now = r.P[0];
+				const bool first = !s.has_tips;
+				if (!first)
+				{
+					const v3 was(s.was);
+					const quat ride = axis(kY, wrap(s.yaw - s.was_yaw) * 0.72f);
+					for (uint32_t c = 0; c < r.b.chain_count; ++c)
+						for (uint32_t j = 0; j < r.b.chains[c].count; ++j)
+						{
+							state::tip &tip = s.tips[c][j];
+							(turned(v3(tip.p) - was, ride) + now).to(tip.p);
+							turned(v3(tip.v), ride).to(tip.v);
+						}
+				}
+				now.to(s.was);
+				s.was_yaw = s.yaw;
+				s.has_tips = true;
+				struct capsule
+				{
+					v3 a, b;
+					float radius;
+				} legs[4];
+				for (int i = 0; i < 2; ++i)
+				{
+					const leg &l = r.b.legs[i];
+					const uint32_t knee = l.knee[l.knees - 1];
+					legs[i * 2] = { r.P[l.hip], r.P[knee], 0.085f * z };
+					legs[i * 2 + 1] = { r.P[knee], r.P[l.ankle], 0.06f * z };
+				}
+				v3 before[kMaxBones]; // (where every joint is before any of this)
+				std::copy(r.P, r.P + r.n, before);
+				for (uint32_t c = 0; c < r.b.chain_count; ++c)
+				{
+					const chain &k = r.b.chains[c];
+					for (uint32_t j = 0; j < k.count; ++j)
+					{
+						const uint32_t b = k.bone[j], next = j + 1u < k.count ? k.bone[j + 1] : j + 1u == k.count && k.end != 0 ? k.end : 0;
+						const v3 at = r.P[b];
+						v3 goal = next != 0 ? r.P[next] : k.hang ? at + turned(v3(k.down), r.R[b]) * (k.tip * z) : at + unit(at - r.P[r.sk.parent[b]]) * (k.tip * z);
+						const float length = len(goal - at);
+						if (length < 1e-4f)
+							continue;
+						const v3 rest = goal - at;
+						// a tail's bone keeps half its own way, and half follows the one before: a whip, but one that settles
+						if (k.kind == part::tail && next != 0 && j + 1u < k.count)
+							goal = at + unit(mix(rest, before[next] - before[b], 0.7f)) * length;
+						state::tip &tip = s.tips[c][j];
+						v3 p(tip.p), v(tip.v);
+						if (first || len(p - goal) > 1.2f * z)
+							p = goal, v = v3();
+						const bool low = in.ground != nullptr && root.y - at.y < 0.6f * z + length;
+						for (int n = 0; n < t.n; ++n)
+						{
+							const v3 old = p;
+							v3 pulled = (goal - p) * k.stiff;
+							pulled.y += k.gravity * (k.kind == part::cloth ? 0.35f : 1.0f);
+							v = (v + pulled * t.h - push * (t.h * k.push)) * std::exp(-t.h * k.drag);
+							p = p + v * t.h;
+							for (int turn = 0; turn < 2; ++turn)
+							{
+								if (k.kind == part::cloth || (k.kind == part::tail && j > 3))
+									for (const capsule &l : legs)
+									{
+										const v3 way = l.b - l.a, q = l.a + way * std::clamp(dot(p - l.a, way) / std::max(1e-6f, dot(way, way)), 0.0f, 1.0f);
+										const float d = len(p - q), least = l.radius + k.radius * z;
+										if (d < least && d > 1e-5f)
+											p = q + (p - q) * (least / d);
+									}
+								float up;
+								v3 normal;
+								if (low && floor_at(in.ground, p, up, normal))
+									p.y = std::min(p.y, -up - k.radius * z);
+								p = at + unit(p - at) * length;
+							}
+							const quat q = arc(rest, p - at);
+							const float far = angle_between(q, quat()), most = k.limit_deg * kDeg;
+							if (far > most)
+								p = at + turned(rest, slerp(quat(), q, most / far));
+							const v3 gone = p - old;
+							if (len(gone) > k.fastest * z * t.h)
+								p = at + unit(old + unit(gone) * (k.fastest * z * t.h) - at) * length;
+							v = (p - old) * (1.0f / t.h);
+							const float speed = len(v);
+							if (speed > 5.0f)
+								v = v * (5.0f / speed);
+						}
+						p.to(tip.p), v.to(tip.v);
+						if (!first)
+							r.turn(b, arc(rest, p - at));
+					}
 				}
 			}
 
@@ -610,6 +768,8 @@ namespace hifi::motion
 		w.keep_feet();
 		w.lean();
 		w.feet();
+		w.look();
+		w.loose();
 
 		const float weight = std::min(1.0f, in.weight);
 		bone made[kMaxBones];
