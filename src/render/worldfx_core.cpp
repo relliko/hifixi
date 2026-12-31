@@ -3216,7 +3216,7 @@ void worldfx::vis_stats(uint32_t out[12])
 	}
 	out[5] = uint32_t(s.dropped + skipped);
 	out[6] = s.last_answer_ms != 0 ? uint32_t(std::min<uint64_t>(now - s.last_answer_ms, UINT32_MAX - 1)) : UINT32_MAX;
-	for (uint32_t k = 0; k < 4; ++k) // (glow, fade, flare, door: the characters' are worldfx_vis_actors')
+	for (uint32_t k = 0; k < 4; ++k) // (glow, fade, flare, door: the characters' aren't counted here)
 		out[7 + k] = uint32_t(s.by_kind[k]);
 	out[11] = on ? 1u : 0u;
 }
