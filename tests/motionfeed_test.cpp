@@ -56,6 +56,13 @@ namespace
 	void put(void *at, size_t off, T v) { std::memcpy(static_cast<uint8_t *>(at) + off, &v, sizeof(T)); }
 	uint32_t addr(const void *p) { return uint32_t(reinterpret_cast<uintptr_t>(p)); }
 
+	// An address nothing can be read at (a made-up one is sometimes the heap's)
+	uint32_t nowhere()
+	{
+		static void *const p = VirtualAlloc(nullptr, 0x1000, MEM_RESERVE, PAGE_NOACCESS);
+		return addr(p);
+	}
+
 	struct named // a motion: its queue element, handle and resource
 	{
 		uint8_t element[0x40] = {}, resource[0x40] = {};
@@ -268,7 +275,7 @@ namespace
 		const uint64_t before = mf::test::get().unread;
 		std::vector<mo::bone> bones = a.pose;
 		const bool r1 = mf::apply(0xAC70A000, uintptr_t(a.node.data()), mithra.at(), uintptr_t(a.matrix), bones.data(), uint32_t(bones.size()), seq);
-		const bool r2 = mf::apply(uintptr_t(a.a.data()) + 0x1000000, 0x1230000, 0x1240000, 0x1250000, bones.data(), uint32_t(bones.size()), seq);
+		const bool r2 = mf::apply(uintptr_t(a.a.data()), nowhere(), nowhere(), nowhere(), bones.data(), uint32_t(bones.size()), seq);
 		check(!r1 && !r2 && std::memcmp(bones.data(), a.pose.data(), bones.size() * sizeof(mo::bone)) == 0 && mf::test::get().unread > before, "an actor, a skeleton that can't be read: left alone, counted");
 		// bones shrunk to nothing, as a real character's under a hat; and one the solver won't have isn't counted
 		{
@@ -353,7 +360,7 @@ namespace
 			frame();
 			a.at(standing, 0);
 			a.draw();
-			put(a.whole.element, 4, uint32_t(0x1230000));
+			put(a.whole.element, 4, nowhere());
 			frame();
 			a.at(standing, 2);
 			const bool left = !a.draw() && a.same();
