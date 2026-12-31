@@ -48,7 +48,7 @@ if /i "%~1"=="modelactor" (
     src\bake\dat.cpp src\bake\dat_core.cpp src\game\game.cpp /Fo"build\test\\" /Fe"build\modelactor_test.exe" /link /NOLOGO /DYNAMICBASE:NO user32.lib d3d12.lib dxgi.lib || exit /b 1
   echo Built build\modelactor_test.exe
 )
-if /i "%~1"=="engine" call build_engine.cmd build\engine || exit /b 1
+if /i "%~1"=="engine" call .\build_engine.cmd build\engine || exit /b 1
 if /i "%~1"=="charsdata" (
   cl /nologo /O2 /MT /EHsc /std:c++17 /W4 /permissive- /utf-8 /DWIN32_LEAN_AND_MEAN /DNOMINMAX /DNDEBUG tests\chars_data_test.cpp src\chars\os2.cpp src\chars\tex.cpp ^
     /Fo"build\test\charsdata\\" /Fe"build\chars_data_test.exe" /link /NOLOGO || exit /b 1

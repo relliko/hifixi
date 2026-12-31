@@ -260,6 +260,10 @@ namespace grass
 		float width = 0.03f;    // half the base, yalms
 		float color[3] = { 0.33f, 0.52f, 0.16f }; // the hue; brightness comes from the ground
 		int tuft = 5;           // blades per baked point
+		// A trial (grass.hlsl "THE FULLER GRASS"): many thin blades in clumps, thinning smoothly with distance, lit by
+		// how they face; tuft and width are then its own
+		bool fuller = false;
+		int fuller_blades = 48; // blades per baked point, near
 		float time = 0.0f;      // seconds, for the wind
 		const float *actors = nullptr; // characters and monsters near: x, y, z (their feet), radius each
 		uint32_t actor_count = 0;      // (at most kMaxActors are used)
@@ -1098,6 +1102,7 @@ namespace grass
 		uint32_t _blade_count = 0;
 		float _cell_size = 16.0f;
 		std::vector<blade_file::cell> _cells;
+		std::vector<std::pair<float, float>> _cell_heights; // (each one's points' lowest and highest y)
 		ID3D12Resource *_wet = nullptr;    // the zone's wet mask's words (upload heap), and where it lies
 		float _wet_x0 = 0.0f, _wet_z0 = 0.0f, _wet_square = 0.5f;
 		uint32_t _wet_width = 0, _wet_height = 0, _wet_words_a_row = 0;

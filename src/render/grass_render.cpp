@@ -462,7 +462,7 @@ namespace grass
 
 		struct cell_run
 		{
-			uint32_t first, count, tuft;
+			uint32_t first, count, tuft, segments = 0; // (segments: the fuller grass's, a draw's)
 		};
 
 		bool same_samples(const DXGI_SAMPLE_DESC &a, const DXGI_SAMPLE_DESC &b)
@@ -5224,6 +5224,14 @@ namespace grass
 		_blade_count = file.blade_count();
 		_cell_size = file.cell_size;
 		_cells = file.cells;
+		_cell_heights.clear();
+		for (const blade_file::cell &c : _cells)
+		{
+			std::pair<float, float> y(1e9f, -1e9f);
+			for (uint32_t i = c.first; i < c.first + c.count; ++i)
+				y = { std::min(y.first, file.blades[size_t(i) * 4 + 1]), std::max(y.second, file.blades[size_t(i) * 4 + 1]) };
+			_cell_heights.push_back(y);
+		}
 		if (!forget_colours(error))
 		{
 			unload();
@@ -5639,6 +5647,8 @@ namespace grass
 		const UINT tuft = l.tuft < 1 ? 1 : static_cast<UINT>(l.tuft);
 		const UINT tufts[3] = { tuft, std::max(1u, (tuft + 1) / 2), std::max(1u, (tuft + 3) / 4) };
 		cell_run runs[512];
+		float fuller_vp[16] = {};
+		multiply(cam.view, cam.proj, fuller_vp);
 		uint32_t run_count = 0;
 		const float reach2 = l.distance * l.distance;
 		for (const blade_file::cell &c : _cells)
@@ -5651,6 +5661,37 @@ namespace grass
 			const float d2 = dx * dx + dz * dz;
 			if (d2 > reach2 || c.count == 0)
 				continue;
+			if (l.fuller)
+			{
+				// As many blades a point as the cell's nearest corner keeps (grass.hlsl fuller_keep), fewer segments
+				// further off; out of the camera's sight one a point (its wear still kept)
+				const float d = std::sqrt(d2);
+				const float keep = std::min(1.0f, std::pow(8.0f / std::max(d, 0.1f), 1.2f));
+				uint32_t want = std::max(1u, uint32_t(std::ceil(keep * float(l.fuller_blades))));
+				want = want > 12 ? (want + 3) / 4 * 4 : want;
+				uint32_t segments = d < 6.0f ? 4u : d < 16.0f ? 3u : d < 32.0f ? 2u : 1u;
+				const auto &hy = _cell_heights[size_t(&c - _cells.data())];
+				const float lo[3] = { x0 - 1.0f, hy.first - 1.5f, z0 - 1.0f }, hi[3] = { x0 + _cell_size + 1.0f, hy.second + 0.5f, z0 + _cell_size + 1.0f };
+				uint32_t outside = 15;
+				for (int corner = 0; corner < 8; ++corner)
+				{
+					const float p[3] = { corner & 1 ? hi[0] : lo[0], corner & 2 ? hi[1] : lo[1], corner & 4 ? hi[2] : lo[2] };
+					float q[4];
+					for (int j = 0; j < 4; ++j)
+						q[j] = p[0] * fuller_vp[j] + p[1] * fuller_vp[4 + j] + p[2] * fuller_vp[8 + j] + fuller_vp[12 + j];
+					outside &= (q[0] < -q[3] ? 1u : 0u) | (q[0] > q[3] ? 2u : 0u) | (q[1] < -q[3] ? 4u : 0u) | (q[1] > q[3] ? 8u : 0u);
+				}
+				if (outside != 0)
+				{
+					want = 1;
+					segments = 1;
+				}
+				if (run_count != 0 && runs[run_count - 1].first + runs[run_count - 1].count == c.first && runs[run_count - 1].tuft == want && runs[run_count - 1].segments == segments)
+					runs[run_count - 1].count += c.count;
+				else if (run_count < 512)
+					runs[run_count++] = { c.first, c.count, want, segments };
+				continue;
+			}
 			const UINT band = d2 < reach2 * 0.16f ? 0 : d2 < reach2 * 0.49f ? 1 : 2;
 			if (run_count != 0 && runs[run_count - 1].first + runs[run_count - 1].count == c.first && runs[run_count - 1].tuft == tufts[band])
 				runs[run_count - 1].count += c.count;
@@ -6650,6 +6691,12 @@ namespace grass
 			std::memcpy(blade_constants, constants, sizeof(constants));
 			for (int i = 48; i < 52; ++i)
 				blade_constants[i] = 0.0f;
+			if (l.fuller)
+			{
+				const uint32_t on = 1;
+				std::memcpy(&blade_constants[49], &on, 4);
+				blade_constants[50] = static_cast<float>(l.fuller_blades);
+			}
 			ID3D12Resource *blade_map = nullptr;
 			if (blade_block)
 			{
@@ -6729,7 +6776,15 @@ namespace grass
 				std::memcpy(&bits, &run_tuft, 4);
 				list->SetGraphicsRoot32BitConstant(0, bits, kFirstBladeConstant - 1);
 				list->SetGraphicsRoot32BitConstant(0, runs[i].first, kFirstBladeConstant);
-				list->DrawInstanced(kVerticesPerBlade, runs[i].count * runs[i].tuft, 0, 0);
+				UINT vertices = kVerticesPerBlade;
+				if (l.fuller)
+				{
+					const float segments = static_cast<float>(runs[i].segments);
+					std::memcpy(&bits, &segments, 4);
+					list->SetGraphicsRoot32BitConstant(0, bits, 51);
+					vertices = (runs[i].segments - 1) * 6 + 3;
+				}
+				list->DrawInstanced(vertices, runs[i].count * runs[i].tuft, 0, 0);
 				stats.blades += runs[i].count * runs[i].tuft;
 				stats.draws++;
 			}

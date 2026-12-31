@@ -48,6 +48,9 @@
  *     the light split's words (sun_shadows.hpp "The grass"). ZONE_VIEW_GRASS_AFTER=1: the blades after the shading pass
  *     in one draw; ZONE_VIEW_GRASS_DISTANCE=<yalms>. The blades' GPU time is printed with the passes'.
  *
+ *   ZONE_VIEW_GRASS_HEIGHT=<yalms>, ZONE_VIEW_GRASS_TUFT=<blades>: the settings' (0.5, 5); ZONE_VIEW_GRASS_FULL=<blades a
+ *     point near>: the fuller grass on trial (grass::look::fuller)
+ *
  * Characters standing in the zone (for judging their light without logging in):
  *   ZONE_VIEW_CHAR=<spec>[|<spec>[|<spec>]]: up to three characters drawn by the plugin's own character pass
  *     (src/chars/charinject on_chars_end, as tests/charinject_test.cpp drives it: chardraw's opaque pass with the light
@@ -1091,7 +1094,10 @@ int main(int argc, char **argv)
 	if (fx)
 	{
 		std::string error;
-		if (!wfx.init(device, error) || !casters.init(device, why))
+		// (its shaders kept there too, ZONE_VIEW_CACHE: compiling them takes most of a minute)
+		wchar_t kept[MAX_PATH] = L"";
+		GetEnvironmentVariableW(L"ZONE_VIEW_CACHE", kept, MAX_PATH);
+		if (!wfx.init(device, error, kept) || !casters.init(device, why))
 		{
 			std::printf("World FX: %s%s\n", error.c_str(), why.c_str());
 			return 1;
@@ -1503,6 +1509,15 @@ int main(int argc, char **argv)
 		fl.time = 3.0f;
 		if (const char *gd = std::getenv("ZONE_VIEW_GRASS_DISTANCE"); gd != nullptr)
 			fl.distance = std::strtof(gd, nullptr);
+		if (const char *v = std::getenv("ZONE_VIEW_GRASS_HEIGHT"); v != nullptr)
+			fl.height = std::strtof(v, nullptr);
+		if (const char *v = std::getenv("ZONE_VIEW_GRASS_TUFT"); v != nullptr)
+			fl.tuft = std::atoi(v);
+		if (const char *v = std::getenv("ZONE_VIEW_GRASS_FULL"); v != nullptr && std::atoi(v) != 0)
+		{
+			fl.fuller = true;
+			fl.fuller_blades = std::atoi(v);
+		}
 		std::printf("ZONE_VIEW_GRASS: %u points baked\n", file.blade_count());
 	}
 	// The blades at the zone's end (after the zone pass, before World FX's own draw): grass::look::phase_t::blades
