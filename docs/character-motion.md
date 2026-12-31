@@ -1,7 +1,7 @@
 # Character motion: design
 
 Status: approved by Alex 2026-12-30. The solver, the ground and the wiring into the character path are built and tested
-offline (branch dev-motion); installed 2026-12-30, not yet looked at in the game; the weapon trail is not done. The look was approved in the browser demo
+offline (branch dev-motion); installed, and working in the game (Alex, 2026-12-31); the weapon trail is not done. The look was approved in the browser demo
 (`research/motion-demo/index.html`), which is the reference for how everything below should feel.
 Alex took swing retiming out the same day; it is under "Possible later".
 
