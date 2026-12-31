@@ -157,6 +157,12 @@ Our own resources:
   before World FX's N + 1). Once the sun's copy exists the cubes move to it and `_lamp_native` goes to `keep_old`
   (the lists that copied into it may still be queued). zoneinject_test's and charinject_test's native-lamp parts read
   a block's cubes through the root SRV with the debug layer on, 0 messages.
+- The surroundings' cubes (`src/render/surroundings.cpp`): the unblurred one and the two finished ones rest in
+  PIXEL_SHADER_RESOURCE between lists, except that the unblurred one stays a RENDER_TARGET over the frames a set is being
+  drawn (`raw_target`; it is a texture made with ALLOW_RENDER_TARGET, not a simultaneous-access one, so it neither decays
+  nor promotes). A finished one goes to RENDER_TARGET and back within the list that blurs into it, at the world's end,
+  after that frame's character passes read the cubes with **no barrier of their own**. surroundings_test and
+  charinject_test run it with the debug layer on, 0 messages.
 - World FX's blades read the same block's buffer themselves (sun_shadows.hpp "The grass"; `grass_render.cpp` at
   "worldfx: grass", t1 of the blades' draws, the vertex shader): at the zone's end the frame before's, in the read
   state World FX left it in or decayed, **no barrier**, as the zone's pass just before them; drawn after the shading

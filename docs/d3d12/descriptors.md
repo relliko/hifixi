@@ -97,7 +97,9 @@ here holds for the 32-bit process (no DXR there; see memory no-dxr-32bit.md).
 **Plugin passes with their own heaps** (each switches away from the d3d8 heaps and must hand them back):
 
 - Characters: `src/chars/cache.cpp:355-363` one shader-visible heap of `kDescriptors` 16384 (`cache.hpp:41`), the
-  last `kReserved` 4 for the renderer's own targets (`cache.hpp:103`, `cache.cpp:1234`). A forgotten pair's slots go
+  last `kReserved` 8 for the renderer's own (`cache.hpp`, `cache.cpp` `reserved`): its targets, and at 4-5 and 6-7 the
+  surroundings' two cubes (null views while there are none), written by `charinject.cpp` `cube_views` when the cubes or
+  the heap are others than last time, into the pair the last lists were not given. A forgotten pair's slots go
   back to `free_slots` only behind the game queue's fence (`retire::then`, `cache.cpp:227-236`), never into a heap made
   since (`heap_generation`). Bound in `chardraw.cpp:1720`,
   `1933`, `1957`, `1985`, `2285`. Root signatures 1.0 with 2 static samplers (`chardraw.cpp:1571`) and 1 for the aura
@@ -129,7 +131,9 @@ here holds for the 32-bit process (no DXR there; see memory no-dxr-32bit.md).
   signature has two more root parameters, 8 a CBV at b2 (the shadow block, in the zone's upload ring after the lamps,
   256-aligned: `draw.cpp` `kShadowAt`) and 9 an SRV at t6 (World FX's shadow map copy, a raw buffer), pixel shader only:
   10 parameters, 20 DWORDs (`draw.cpp:777`). The characters' the same at 7 (b2, after the ring slot's two halves:
-  `chardraw.cpp` `kShadowAt`) and 8 (t7): 9 parameters, 24 DWORDs (10 of them parameter 1's constants, the last how much a group shines). Both are always set before a
+  `chardraw.cpp` `kShadowAt`) and 8 (t7), and 9 a table of 2 at t8-t9 (the surroundings' cubes, pixel shader only): 10 parameters, 25 DWORDs (10
+  of them parameter 1's constants, the last how much a group shines). `zoneshadow.cpp`'s has the block the same way at 6
+  (b2) and 7 (t6), set only by `record_face`, the one pipeline there that reads them: 8 parameters, 57 DWORDs. Both are always set before a
   model or zone draw (`zone_renderer::record`, `char_renderer::begin`); with no block to apply the CBV says so (`ss_sun.w`
   0 and `ss_mode.z` 0, no lookup runs) and the SRV gets the ring's own address, valid and never read: a root SRV has no
   bounds and no null. The casters' and composite draws bind neither: their shaders don't read b2/t6/t7.

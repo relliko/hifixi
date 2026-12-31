@@ -1,6 +1,7 @@
 # Character shine: design
 
-Status: draft for Alex's approval, 2026-12-30. Nothing built. Written against dev-pack 15e00a3.
+Status: approved by Alex 2026-12-30; milestones 1 to 3 built on dev-shine (from dev-pack 15e00a3), not installed. What
+changed from the approved text while building is written into it, marked (built).
 
 Metal armour and weapons mirror their surroundings and catch the sun and the lamps. Everything else about a character
 stays as it is.
@@ -87,8 +88,9 @@ daylight in a cave. The game's image is almost black apart from one face.
 
 For each pixel of a shiny group, per-pixel lighting only:
 
-1. **Metal amount** = mask x strength, where strength = dword 9 / 64, held between 0.3 and 1.6. The test's look belongs
-   to strength 1.
+1. **Metal amount** = mask x strength, where strength = dword 9 / 64, held between 0.15 and 1.6 (built: 0.3 before; the
+   faintest, 10 to 25, are leather and a suit's silk). Past 1 the metal is sharper, not brighter (built: brighter burnt
+   dark steel white).
 2. **Colour of the reflection** = the texel's own hue, brighter for brighter texels: gold mirrors gold, steel grey.
    `hue x lerp(0.55, 1.0, brightness)`.
 3. **Sharpness**: roughness from 0.34 on dark texels to 0.17 on bright ones, choosing the cube's blur level.
@@ -98,18 +100,21 @@ For each pixel of a shiny group, per-pixel lighting only:
 6. **The painted light gives way**: down to half of it where the metal is strongest, so plates don't end up too bright.
 7. The reflection is laid on so that it can't pass white, then fogged with the rest.
 
-The test's values are the starting point (`build/bounce/shine.hlsl`, KEEP 0.5, STRENGTH 1.15). The test applied one
-strength to everything, so gear far from 64 hasn't been seen yet.
+Three places the game marks aren't metal and stay matte (built; Alex, from the look book): the Mithra's tail tip under
+the Eisenbrust, the cloth top of the Fighter's Lorica, the Noble's Tunic's hood (`src/chars/shine.hpp`, `kMatt`: a box
+on the texture, as they share it with real plates).
 
 ## The surroundings cube
 
-- **Size:** 6 faces of 128 x 128, half-float, 6 blur levels. Two of them, about 2.1 MB in all, plus one small depth.
+- **Size:** 6 faces of 128 x 128, half-float, 6 blur levels. Two of them, about 2.1 MB in all, an unblurred one
+  the sides are drawn into, and one small depth.
 - **Where:** 1.4 yalms above the player's feet (the feed's `me`, `src/game/feed.cpp`). If the player isn't known, the
   camera. The place is fixed for a whole set of six faces, so the faces always match.
 - **What is drawn:** the zone's own meshes from their placements, without characters, effects or water. Colour,
   texture, vertex colour, ambient, sun with its shadow, and the lamps' glow. The empty part is the sky from the
   weather record's gradient (`grass_render.hpp`, `weather::sky_colors`). The sun's disc is left out: the glint is the
-  sun.
+  sun. That sky is mirrored halfway paler than the game draws it (built, `kSkyCalm`): its violet blue overhead turned
+  white plates purple.
 - **How:** a third pipeline in `zone_shadow` beside the depth and ground ones. The class already lists the placements
   seen through a cube face and already has a lit colour pass, the grass's ground map. The new pixel shader drops that
   pass's facing-up rule and adds the shadow and lamp look-ups.
@@ -118,9 +123,10 @@ strength to everything, so gear far from 64 hasn't been seen yet.
   old one in a quarter of a second.
 - **How often:** a new set starts when the player has moved 2 yalms, the zone's light has changed visibly, or 5 seconds
   have passed. Otherwise nothing is drawn.
-- **Zone change:** both cubes are dropped at once, so the old zone never shows in armour.
+- **Zone change:** both cubes stop being read at once, so the old zone never shows in armour. They are kept, not
+  released: lists on the way may still read their views (built).
 - **No cube yet** (the first frames in a zone, a zone the native renderer doesn't have, a failed allocation): a plain
-  gradient takes its place, sky colour from above, ambient at the sides, darkened ambient below. Shine never turns
+  gradient takes its place, sky colour from above, 0.4 of the ambient at the sides, half that below. Shine never turns
   black or disappears.
 
 ## Where it goes in the code
@@ -129,8 +135,8 @@ strength to everything, so gear far from 64 hasn't been seen yet.
 |---|---|
 | `src/zone/zoneshadow` | the colour pipeline for a cube face |
 | `src/render/surroundings` (new) | owns the two cubes, chooses place and time, draws, blurs, fades; one hook for the zone's drawing, as `set_floor_source` has |
-| `src/render/worldfx_core` | calls it at the world's end; its time in `/hifi gpu` as its own section |
-| `src/chars/cache` | `kReserved` from 4 to 6: the two cubes' views side by side in the characters' heap |
+| `src/backend/backend` | calls it at the world's end, after World FX (built: World FX skips its lamp cubes where there are no lamps); its own line in `/hifi gpu` |
+| `src/chars/cache` | `kReserved` from 4 to 8: the two cubes' views side by side in the characters' heap, two such pairs used in turn |
 | `src/chars/chardraw` | a tenth root parameter, a table of 2 at t8-t9; the shine shader; dword 9 passed with the draw |
 | `src/chars/charinject` | hands the pass the cubes, their fade and the fallback's colours |
 | `docs/d3d12/descriptors.md`, `barriers.md` | the new table and the cubes' states, in the same commit |
