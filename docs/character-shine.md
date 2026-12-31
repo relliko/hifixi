@@ -154,6 +154,19 @@ It must work with these:
 - **GPU safety:** every index into a root view stays clamped, and an unready cube is a valid empty texture behind a
   branch, never an empty slot. Releases follow the +2 rule (`docs/d3d12/sync.md`).
 
+## What it costs (measured 2026-12-30)
+
+4070 Ti, 2560x1440, zone_view, 200 to 400 frames each, the middle one:
+
+| Scene | Characters without | With | A side of the surroundings | The last side and the blur |
+|---|---|---|---|---|
+| Three in armour, Lower Jeuno | 0.209 ms | 0.212 ms | 0.038 ms | 0.100 ms |
+| Under trees, East Ronfaure | 0.148 ms | 0.151 ms | 0.058 ms | 0.123 ms |
+| One filling the screen, day | 0.305 ms | 0.313 ms | 0.038 ms | 0.100 ms |
+| The same by night, lamps | 0.473 ms | 0.509 ms | 0.038 ms | 0.131 ms |
+
+At most 0.17 ms in any frame, and only 6 frames in 5 seconds draw a side while standing still. A crowd isn't in it.
+
 ## Settings
 
 On by default, with no slider and no menu entry. `/hifi nativechars shine [on|off]` and `[chars] shine` turn it off, for
