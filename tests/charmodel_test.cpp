@@ -31,6 +31,8 @@
 #include "../src/chars/tex.hpp"
 #include "../src/game/charmodel.hpp"
 #include "../src/game/charslot.hpp"
+#include "../src/game/motionfeed.hpp"
+#include "motion_scenes.hpp"
 #include "../src/game/slotmark.hpp"
 #include "game_dump.hpp"
 #include <d3d12.h>
@@ -224,6 +226,7 @@ namespace
 	// The site as 02B6E0 reaches it: a frame of 0xB0 bytes with the actor at +0x90 and the colour at +0xA8, ebp the
 	// model, esi the actor; the stub's exits come back here
 	uint32_t g_stub = 0, g_model = 0, g_actor = 0, g_colour = 0, g_saved_esp = 0;
+	uint32_t g_matrix = 0; // (argument 2: what the model was posed with)
 	uint32_t g_path = 0, g_ecx = 0, g_ebp = 0, g_esi = 0, g_edi = 0, g_ebx = 0;
 	__declspec(naked) void land_go_on()
 	{
@@ -257,6 +260,8 @@ namespace
 			mov [esp + 0xA8], eax
 			mov eax, g_actor
 			mov [esp + 0x90], eax
+			mov eax, g_matrix
+			mov [esp + 0x94], eax
 			mov ebp, g_model
 			mov esi, g_actor
 			mov edi, 0x33333333
@@ -289,7 +294,7 @@ namespace
 			if (const ch::frame *f = ch::published(seq & 15))
 				see_through_published_at_marker = f->see_through.load();
 	}
-	uint32_t g_colour_override = 0;
+	uint32_t g_colour_override = 0, g_walk_actor = 0xAC70A000;
 	// A stand-in IDirect3DDevice8 whose GetRenderState (51) answers the fog's states
 	uint32_t fake_device_vt[64] = {}, fake_device[1] = {};
 	long __stdcall fake_get_state(uintptr_t, uint32_t state, uint32_t *value)
@@ -307,7 +312,7 @@ namespace
 	}
 	uint32_t __cdecl fake_walk()
 	{
-		run_site(hifi::game::charmodel::where().stub, uintptr_t(g_a->model), 0xAC70A000, g_colour_override != 0 ? g_colour_override : 0x80808080u);
+		run_site(hifi::game::charmodel::where().stub, uintptr_t(g_a->model), g_walk_actor, g_colour_override != 0 ? g_colour_override : 0x80808080u);
 		return 0;
 	}
 	uint32_t __cdecl fake_callback(uint32_t actor)
@@ -701,6 +706,110 @@ namespace
 			const ch::frame *f3 = ch::published(cs::get_counts().seq & 15);
 			check(f3 != nullptr && (f3->model[0].flags & ch::kNative) == 0 && g_path == 1, "  colour alpha 0: left to the game");
 			cm::set_native(false);
+		}
+		// The character motion (src/game/motionfeed; its own test: motionfeed_test): the Mithra posed by a recording of the
+		// demo's, on a hillside, with a second skeleton in the same model
+		{
+			namespace mf = hifi::game::motionfeed;
+			scenes::recording r;
+			hifi::motion::skeleton sk;
+			hifi::motion::body body;
+			const uint32_t sk_size = (((*reinterpret_cast<const uint32_t *>(L.sk2 + 0x24)) >> 7) & 0x7FFFF) * 16 - 16;
+			const bool known = hifi::motion::read_skeleton(reinterpret_cast<const uint8_t *>(L.sk2 + 0x30), sk_size, sk) && hifi::motion::find_body(sk, body);
+			if (!known || !r.load(scenes::kRecordings + "in_mithra_look.bin") || r.bones != L.bones)
+				check(!known || r.bones == 0, "  the character motion: skipped, no recording (build\\motion)");
+			else
+			{
+				struct hill : hifi::motion::surface
+				{
+					bool at(const float p[3], float &y, float n[3]) const override
+					{
+						const float l = std::sqrt(0.4f * 0.4f + 1);
+						y = -0.4f * p[2], n[0] = 0, n[1] = -1 / l, n[2] = -0.4f / l;
+						return true;
+					}
+				} slope;
+				static double seconds;
+				seconds = 1000;
+				mf::test::set_clock([] { return seconds; });
+				mf::test::set_ground(&slope);
+				uint8_t *actor = alloc_aligned(0x900);
+				std::memcpy(actor + 0x7D8, "idl?", 4);
+				const float none = -1.0f;
+				std::memcpy(actor + 0x854, &none, 4);
+				alignas(16) static float matrix[16];
+				g_matrix = uint32_t(reinterpret_cast<uintptr_t>(matrix));
+				g_walk_actor = uint32_t(reinterpret_cast<uintptr_t>(actor));
+				// (the camera 5 yalms along +x, looking back at her)
+				const float w = 1.5f, close = 0.1f, deep = 1000.0f, d = deep / (deep - close);
+				const float *v0 = r.step(0);
+				const float ex = v0[1] + 5, ey = v0[2] - 1, ez = v0[3];
+				const float camera[16] = { 0, 0, -d, -1, 0, -w, 0, 0, w, 0, 0, 0, -w * ez, w * ey, d * ex - close * d, ex };
+				std::memcpy(renderer + 0x38F5C, camera, 64);
+				fake_model second;
+				make_model(L, second, 9000.0f);
+				*reinterpret_cast<uint32_t *>(second.node + 0x20) = 0;
+				const auto pose = [&](uint32_t i) {
+					const float *v = r.step(i), c = std::cos(v[4]), sn = std::sin(v[4]);
+					const float m[16] = { c, 0, -sn, 0, 0, 1, 0, 0, sn, 0, c, 0, v[1], v[2], v[3], 1 };
+					std::memcpy(matrix, m, 64);
+					for (uint32_t b = 0; b < r.bones; ++b)
+						for (int k = 0; k < 4; ++k)
+						{
+							std::memcpy(&a.palette[size_t(b) * 16 + k * 4], &r.pose(i)[b].m[k * 3], 12);
+							a.palette[size_t(b) * 16 + k * 4 + 3] = k == 3 ? 1.0f : 0.0f;
+						}
+				};
+				// (how far its first skeleton's bones are from the game's: ankles; and whether any bone of a skeleton differs)
+				const auto drawn = [&](double &ankles, bool &same, bool &second_same) {
+					const ch::frame *fr = ch::published(cs::get_counts().seq & 15);
+					const ch::instance_entry &one = fr->instance[fr->model[0].first_instance], &two = fr->instance[fr->model[0].first_instance + 1];
+					ankles = 0, same = true, second_same = fr->model[0].instances == 2;
+					for (uint32_t b = 0; b < L.bones; ++b)
+						for (int k = 0; k < 12; ++k)
+						{
+							same = same && fr->palette[one.first_bone + b].m[k] == a.palette[size_t(b) * 16 + size_t(k / 3 * 4 + k % 3)];
+							if (second_same)
+								second_same = fr->palette[two.first_bone + b].m[k] == second.palette[size_t(b) * 16 + size_t(k / 3 * 4 + k % 3)];
+						}
+					for (const hifi::motion::leg &l : body.legs)
+						ankles = std::max<double>(ankles, scenes::apart(fr->palette[one.first_bone + l.ankle], r.pose(0)[l.ankle]));
+				};
+				*reinterpret_cast<uint32_t *>(a.node + 4) = uint32_t(reinterpret_cast<uintptr_t>(second.node));
+				double ankles = 0;
+				bool same = false, second_same = false;
+				const auto stand = [&](uint32_t frames) {
+					for (uint32_t i = 0; i < frames; ++i)
+					{
+						seconds += 1.0 / 60;
+						pose(i * 2);
+						call_walk(uint32_t(ss.stub));
+					}
+					pose(0);
+					seconds += 1.0 / 60;
+					call_walk(uint32_t(ss.stub));
+				};
+				stand(3);
+				drawn(ankles, same, second_same);
+				check(same && second_same, "  the character motion off: the bones the game's, bit for bit");
+				mf::set_on(true);
+				stand(60);
+				const std::vector<float> game = a.palette;
+				drawn(ankles, same, second_same);
+				check(!same && ankles > 0.02, "  on: its feet on the hillside (moved " + std::to_string(ankles * 100).substr(0, 4) + " cm)");
+				check(second_same && game == a.palette, "  the second skeleton as it was, and the game's own palette");
+				check(mf::test::get().faults == 0 && mf::test::get().unread == 0, "  " + mf::status());
+				mf::stop();
+				stand(1);
+				drawn(ankles, same, second_same);
+				check(same, "  off again: the game's");
+				mf::test::set_ground(nullptr);
+				mf::test::set_clock(nullptr);
+				*reinterpret_cast<uint32_t *>(a.node + 4) = 0;
+				std::memcpy(renderer + 0x38F5C, view_proj, 64);
+				g_walk_actor = 0xAC70A000;
+				g_matrix = 0;
+			}
 		}
 		// Let go once not named for a while
 		ch::cache::frame_tick(warp != nullptr ? warp->device : nullptr, 100.0);

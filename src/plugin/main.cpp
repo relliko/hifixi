@@ -37,7 +37,7 @@
  *   /hifi enspell [auto|off|fire|ice|wind|earth|thunder|water|light|dark]   the en-spell effect on your blades,
  *                  HiFi XI's own (src/chars chardraw; [chars] enspell): auto = the element of the en-spell on you
  *                  (Enfire .. Endark, the IIs too); off; or one element always (to look at it)
- *   /hifi nativechars [perpixel|detail|shine [on|off]]   HiFi XI drawing the characters in the game's place (src/chars;
+ *   /hifi nativechars [perpixel|detail|shine|motion [on|off]]   HiFi XI drawing the characters in the game's place (src/chars;
  *                  [chars] perpixel its per-pixel lighting, [chars] detail the detail maps); the game draws any model
  *                  whose data isn't up yet, and for good one with a texture that couldn't be read
  *   /hifi textures [status|on|off|compare|reload]   the texture pack (src/pack; docs/texture-pack-plan.md,
@@ -70,6 +70,7 @@
 #include "../game/jitter.hpp"
 #include "../game/charslot.hpp" // (native characters)
 #include "../chars/marks.hpp"    // (native characters)
+#include "../game/motionfeed.hpp"
 #include "../game/charmodel.hpp"  // (native characters)
 #include "../chars/cache.hpp"     // (native characters)
 #include "../chars/charframe.hpp"     // (native characters)
@@ -494,6 +495,7 @@ class hifixi final : public IPlugin
 		say(hifi::game::zoneslot::status());
 		say(hifi::game::charslot::status()); // (native characters)
 		say(hifi::game::charmodel::status());
+		say(hifi::game::motionfeed::status());
 		for (const std::string &line : hifi::chars::cache::status())
 			say(line);
 		for (const std::string &line : hifi::chars::inject::status())
@@ -764,6 +766,18 @@ class hifixi final : public IPlugin
 		hifi::game::charmodel::set_enspell(actor, element);
 	}
 
+	// (native characters) Your own actor, for the character motion: always adjusted ([chars] motion,
+	// docs/character-motion.md), and the motion on or off as the option says
+	void follow_motion()
+	{
+		uintptr_t actor = 0;
+		if (g_core != nullptr)
+			if (const uint32_t me = g_core->GetMemoryManager()->GetParty()->GetMemberTargetIndex(0); me != 0)
+				actor = g_core->GetMemoryManager()->GetEntity()->GetActorPointer(me);
+		hifi::game::motionfeed::set_player(actor);
+		hifi::game::motionfeed::set_on(hifi::game::charmodel::in() && hifi::game::option_on("chars", "motion", hifi::chars::options::kMotionByDefault));
+	}
+
 	// (native characters) HiFi XI's own character draw (its renderer made for the game's device first), its per-pixel
 	// option; and whether models are left to it now: their data recorded, the renderer ready, and the characters' end
 	// markers coming through (no more than 8 behind those sent)
@@ -799,6 +813,7 @@ class hifixi final : public IPlugin
 			hifi::chars::inject::set_lamps(nullptr, 0);
 		}
 		follow_shine();
+		follow_motion();
 		// (their sun shadows from their meshes: World FX calls for them in its shading pass, once its renderer is up)
 		if (!m_casters_set && hifi::chars::inject::ready())
 		{
@@ -871,6 +886,10 @@ class hifixi final : public IPlugin
 	// charslot's listener: the walk's begin and end to the character models' recording and the model actors'
 	static void char_slot(uint32_t kind, uint32_t seq, uintptr_t actor)
 	{
+		// (the zone you're in at this frame's walk, for the ground under the characters' feet: none while zoning. Not the
+		// party's, which lags)
+		if (kind == 2)
+			hifi::game::motionfeed::set_zone(hifi::game::feed::in() ? hifi::game::feed::zone() : 0);
 		hifi::game::charmodel::on_slot(kind, seq, actor);
 		hifi::game::modelactor::on_slot(kind, seq, actor);
 	}
@@ -1121,6 +1140,7 @@ public:
 		hifi::game::charmodel::set_native(false);
 		if (!hifi::game::charmodel::stop(why))
 			ashita_log(1, ("the model draw's stub not taken out: " + why).c_str());
+		hifi::game::motionfeed::stop(); // (its thread, which reads the zones' ground, ended)
 		hifi::chars::clear_frames();
 		hifi::chars::cache::stop();
 		hifi::game::charslot::set_wanted(false);
@@ -1237,6 +1257,14 @@ public:
 				: "Shine off.");
 			say(hifi::surroundings::status());
 		}
+		else if (arg == "nativechars motion" || arg == "nativechars motion on" || arg == "nativechars motion off") // (docs/character-motion.md)
+		{
+			const bool on = arg == "nativechars motion" ? !hifi::game::option_on("chars", "motion", hifi::chars::options::kMotionByDefault) : arg == "nativechars motion on";
+			hifi::game::set_option_on("chars", "motion", on);
+			follow_nativechars();
+			say(on ? "Character motion on: feet on the ground, weight in the body, heads that lead." : "Character motion off: the game's own.");
+			say(hifi::game::motionfeed::status());
+		}
 		else if (arg == "nativechars" || arg == "nativechars perpixel" || arg == "nativechars perpixel on" || arg == "nativechars perpixel off") // (native characters)
 		{
 			if (arg != "nativechars")
@@ -1306,7 +1334,7 @@ public:
 				say("HiFi XI's passes can't go in: " + why, true);
 		}
 		else
-			say("/hifi: the menu; /hifi status: what HiFi XI has seen; /hifi glows: the glows lighting the scene now; /hifi gpu: World FX's GPU time by section; /hifi gamedraw zone|chars [on|off]: the game's own drawing off (debug); /hifi zoneslot: the zone pass's markers; /hifi charslot: the character passes' markers; /hifi chardata: the characters' data on the GPU; /hifi nativechars [perpixel|detail|shine [on|off]]: HiFi XI drawing the characters; /hifi enspell [auto|off|<element>]: the en-spell effect on your blades; /hifi zonedata: each zone's data on the GPU; /hifi nativezone [perpixel on|off]: HiFi XI drawing the zone; /hifi weather <name>|off|flash: World FX's own weather forced (debug); /hifi textures [on|off|compare|reload|status]: the texture pack; /hifi reset: its counts again; /hifi off|on: its passes off or on again.");
+			say("/hifi: the menu; /hifi status: what HiFi XI has seen; /hifi glows: the glows lighting the scene now; /hifi gpu: World FX's GPU time by section; /hifi gamedraw zone|chars [on|off]: the game's own drawing off (debug); /hifi zoneslot: the zone pass's markers; /hifi charslot: the character passes' markers; /hifi chardata: the characters' data on the GPU; /hifi nativechars [perpixel|detail|shine|motion [on|off]]: HiFi XI drawing the characters; /hifi enspell [auto|off|<element>]: the en-spell effect on your blades; /hifi zonedata: each zone's data on the GPU; /hifi nativezone [perpixel on|off]: HiFi XI drawing the zone; /hifi weather <name>|off|flash: World FX's own weather forced (debug); /hifi textures [on|off|compare|reload|status]: the texture pack; /hifi reset: its counts again; /hifi off|on: its passes off or on again.");
 		return true;
 	}
 

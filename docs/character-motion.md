@@ -1,6 +1,7 @@
 # Character motion: design
 
-Status: approved by Alex 2026-12-30. Nothing is built. The look was approved in the browser demo
+Status: approved by Alex 2026-12-30. The solver, the ground and the wiring into the character path are built and tested
+offline (branch dev-motion); not installed, not tried in the game; the weapon trail is not done. The look was approved in the browser demo
 (`research/motion-demo/index.html`), which is the reference for how everything below should feel.
 Alex took swing retiming out the same day; it is under "Possible later".
 
@@ -121,7 +122,7 @@ The witch hat's bending tip in the demo used joints the game doesn't have, made 
 
 - Player bodies only: seven skeletons (male and female Tarutaru share one), recognised by the skeleton itself.
 - Everything within 25 yalms of the camera, fading to the game's pose at 35, at most 24 characters, you first and then
-  the nearest.
+  the nearest. With more than 24 about, the distance they fade out at comes in to where the 25th stands.
 - **Left to the game**, with a short fade: riding, sitting, lying down, fishing, crafting, cutscenes, and anything not
   on the walkable ground, such as ships, lifts and jumps. The sign of that last one is feet more than 35 cm from the
   ground found under them.

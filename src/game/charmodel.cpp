@@ -25,6 +25,7 @@
 #include <windows.h>
 #include "charmodel.hpp"
 #include "charslot.hpp"
+#include "motionfeed.hpp"
 #include "../chars/cache.hpp"
 #include "../chars/charframe.hpp"
 #include "../chars/os2.hpp"
@@ -84,6 +85,7 @@ namespace hifi::game::charmodel
 		constexpr intptr_t kAuraConfigAt = 0x13, kAuraSmallAt = 0x30, kAuraSecondAt = 0x39, kAuraStepAt = 0x556;
 
 		constexpr uint32_t kColourAt = 0xA8; // (argument 7 at the site's esp)
+		constexpr uint32_t kMatrixAt = 0x94; // (argument 2: the matrix the model is posed with)
 		constexpr uint32_t kMaxInstancesPerModel = 8, kMaxMeshesPerInstance = 32, kMaxBonesPerInstance = 255;
 		constexpr uint32_t kMaxClothPerModel = 8, kMaxClothVertices = 1024;
 		constexpr size_t kStubSize = 0x30;
@@ -93,6 +95,7 @@ namespace hifi::game::charmodel
 		{
 			uint32_t bones = 0, first_bone = 0, meshes = 0;
 			uintptr_t self = 0; // (the instance)
+			uintptr_t sk2 = 0;  // (its skeleton's resource)
 			uint32_t mesh[kMaxMeshesPerInstance];
 			ch::cache::key key[kMaxMeshesPerInstance];
 			uintptr_t node[kMaxMeshesPerInstance];   // (each mesh's node)
@@ -101,6 +104,7 @@ namespace hifi::game::charmodel
 		struct raw_model
 		{
 			uint32_t colour = 0, ambient = 0, tfactor = 0x80808080u, instances = 0;
+			uintptr_t matrix = 0;
 			ch::light8 lights[4];
 			raw_instance instance[kMaxInstancesPerModel];
 		};
@@ -171,7 +175,9 @@ namespace hifi::game::charmodel
 		// constraints 4 times, the bone spheres, the normals from the triangles), then the reset flag cleared. The
 		// game draws a model it leaves through the early return no more, so the step is ours to run, once a pose frame
 		// as its draw would. False when it faulted.
-		bool step_cloth(uintptr_t res, uintptr_t actor, uintptr_t model, uintptr_t instance, uintptr_t node)
+		// bones: the palette to skin with in place of the instance's (the corrected one: 16 floats a bone, aligned to 16;
+		// null: the instance's own).
+		bool step_cloth(uintptr_t res, uintptr_t actor, uintptr_t model, uintptr_t instance, uintptr_t node, const float *bones)
 		{
 			uint32_t *const palette = reinterpret_cast<uint32_t *>(g.cloth_palette);
 			uint32_t was = 0;
@@ -180,7 +186,7 @@ namespace hifi::game::charmodel
 			{
 				const uintptr_t buffer = (*reinterpret_cast<const uint32_t *>(node + 0x40) + 15u) & ~uintptr_t(15);
 				was = *palette;
-				*palette = *reinterpret_cast<const uint32_t *>(instance + 0x14);
+				*palette = bones != nullptr ? uint32_t(reinterpret_cast<uintptr_t>(bones)) : *reinterpret_cast<const uint32_t *>(instance + 0x14);
 				set = true;
 				*reinterpret_cast<uint32_t *>(g.cloth_buffer) = uint32_t(buffer);
 				reinterpret_cast<step_fn>(g.cloth_step)(res, 0, actor, model, instance, buffer, node);
@@ -245,6 +251,7 @@ namespace hifi::game::charmodel
 			__try
 			{
 				r.colour = *reinterpret_cast<const uint32_t *>(esp + kColourAt);
+				r.matrix = *reinterpret_cast<const uint32_t *>(esp + kMatrixAt);
 				std::memcpy(r.lights, reinterpret_cast<const void *>(g.lights), sizeof(r.lights));
 				r.ambient = *reinterpret_cast<const uint32_t *>(g.ambient);
 				r.tfactor = *reinterpret_cast<const uint32_t *>(g.tfactor);
@@ -266,6 +273,7 @@ namespace hifi::game::charmodel
 						if (f.bones + bones > ch::kMaxBones)
 							return true; // (the frame's palettes are full: the instances so far)
 						ri.first_bone = f.bones;
+						ri.sk2 = sk2;
 						const float *src = reinterpret_cast<const float *>(palette);
 						for (uint32_t b = 0; b < bones; ++b, src += 16)
 						{
@@ -611,6 +619,8 @@ namespace hifi::game::charmodel
 				g.n.faults++;
 				return leave;
 			}
+			// (the character motion: HiFi XI's copy of the first skeleton's bones corrected, the game's own left as they are)
+			const bool moved = r.instances != 0 && motionfeed::apply(actor, r.instance[0].self, r.instance[0].sk2, r.matrix, &f->palette[r.instance[0].first_bone], r.instance[0].bones, f->seq);
 			ch::model_entry &m = f->model[f->models];
 			m.actor = actor;
 			m.model = model;
@@ -696,11 +706,20 @@ namespace hifi::game::charmodel
 						g.n.cloth_refused++;
 					ready = false;
 				}
+				// (its cloth hangs from the corrected bones: the palette the step skins with, as the game lays one out)
+				alignas(16) static float corrected[kMaxBonesPerInstance][16];
+				if (moved && cloths != 0 && pose && posed)
+					for (uint32_t b = 0; b < r.instance[0].bones; ++b)
+						for (int row = 0; row < 4; ++row)
+						{
+							std::memcpy(&corrected[b][row * 4], &f->palette[r.instance[0].first_bone + b].m[row * 3], 12);
+							corrected[b][row * 4 + 3] = row == 3 ? 1.0f : 0.0f;
+						}
 				for (uint32_t c = 0; c < cloths && ready && pose && posed; ++c)
 				{
 					const raw_instance &ri = r.instance[cloth[c].instance];
 					const uint32_t k = cloth[c].k;
-					if (step_cloth(ri.key[k].resource, actor, model, ri.self, ri.node[k]))
+					if (step_cloth(ri.key[k].resource, actor, model, ri.self, ri.node[k], moved && cloth[c].instance == 0 ? corrected[0] : nullptr))
 						g.n.cloth_steps++;
 					else
 					{
@@ -962,6 +981,7 @@ namespace hifi::game::charmodel
 			g.f = &ch::begin_frame(seq);
 			g.in_walk = true;
 			read_camera(*g.f);
+			motionfeed::begin(g.f->seq, g.f->camera ? g.f->view_proj : nullptr);
 		}
 		else if (kind == 3 && g.f != nullptr)
 		{

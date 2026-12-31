@@ -32,6 +32,7 @@
 #include "../src/chars/os2.hpp"
 #include "../src/game/charmodel.hpp"
 #include "../src/game/charslot.hpp"
+#include "../src/game/motionfeed.hpp"
 #include "../src/game/slotmark.hpp"
 #include "game_dump.hpp"
 #include <d3d12.h>
@@ -612,6 +613,50 @@ namespace
 			check(sane, "    with the spheres: every vertex finite, within 2 yalms of the sphereless one, unit normals");
 			check(pinned, "    with the spheres: the pinned vertices skinned as the oracle's");
 			std::printf("    (with the spheres %zu vertex-frames moved off the sphereless path)\n", moved);
+		}
+
+		// The character motion's corrected bones (docs/character-motion.md): the cloth hangs from them, not from the game's;
+		// the palette pointer the game's again afterwards, also when the step fails
+		{
+			const uint32_t before = *reinterpret_cast<const uint32_t *>(cm::where().cloth_palette);
+			hifi::game::motionfeed::test::set_apply([](ch::bone *bones, uint32_t count) {
+				for (uint32_t b = 0; b < count; ++b)
+					bones[b].m[9] += 0.25f, bones[b].m[10] -= 0.125f;
+				return true;
+			});
+			bool native = false, moved = true;
+			const std::vector<float> game = m.palette;
+			for (size_t fr = 0; fr < 4; ++fr)
+			{
+				const oracle_frame &of = od.frames[fr];
+				set_frame(m, G, of);
+				*reinterpret_cast<uint8_t *>(G.flag) = 1;
+				call_walk(uint32_t(walk_stub));
+				std::vector<std::vector<float>> pos, nrm;
+				uint32_t inst = 0;
+				moved = moved && frame_cloth(L, pos, nrm, native, inst) && native;
+				for (size_t k = 0; moved && k < od.meshes.size(); ++k)
+				{
+					const uintptr_t res = L.meshes[od.meshes[k].ordinal];
+					const uint16_t p1 = *reinterpret_cast<const uint16_t *>(res + 0x30 + 0x2A);
+					for (uint32_t v = 0; v < p1; ++v)
+						moved = moved && std::fabs(pos[k][3 * v] - of.pos[k][3 * v] - 0.25f) < 1e-3f && std::fabs(pos[k][3 * v + 1] - of.pos[k][3 * v + 1] + 0.125f) < 1e-3f &&
+							std::fabs(pos[k][3 * v + 2] - of.pos[k][3 * v + 2]) < 1e-3f;
+				}
+			}
+			check(moved, "    bones corrected by the character motion: the pinned vertices with them");
+			check(*reinterpret_cast<const uint32_t *>(cm::where().cloth_palette) == before, "    the game's palette pointer as it was");
+			// (the step made to fail: its first instruction reads nowhere)
+			uint8_t *const code = reinterpret_cast<uint8_t *>(cm::where().cloth_step);
+			uint8_t kept[6];
+			std::memcpy(kept, code, 6);
+			const uint8_t nowhere[6] = { 0xA1, 0, 0, 0, 0, 0x90 }; // mov eax, [0]
+			hifi::game::write_code(uintptr_t(code), nowhere, 6);
+			const uint64_t faults = cm::get_counts().cloth_faults;
+			call_walk(uint32_t(walk_stub));
+			hifi::game::write_code(uintptr_t(code), kept, 6);
+			check(cm::get_counts().cloth_faults > faults && g_path == 1 && *reinterpret_cast<const uint32_t *>(cm::where().cloth_palette) == before, "    a step that fails: the model the game's, its palette pointer as it was");
+			hifi::game::motionfeed::test::set_apply(nullptr);
 		}
 
 		// The extra passes, as 0D6D30 sets them for the actor's draw (the banner's texture standing for the overlay's)
