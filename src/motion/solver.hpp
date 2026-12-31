@@ -71,7 +71,8 @@ namespace hifi::motion
 			bool planted, has_home, has_ground, has_reach;
 			int8_t stay; // -1: not stopping; else whether it stays where it is
 		} foot[2];
-		float feet_share, stride;
+		float feet_share, stride; // (feet_share below 0: not begun)
+		float moved, tread;       // (moving, the frame before; how long it has run without getting anywhere)
 		float ride, on_floor; // (the body off the game's height, on steps; how long the root has stood on the floor)
 		float way[3];
 		bool has_way;

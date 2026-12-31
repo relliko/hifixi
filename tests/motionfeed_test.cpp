@@ -13,9 +13,22 @@
 #include "game_dump.hpp"
 #include "game_stubs.hpp"
 #include <chrono>
+#include <new>
+#include <cstdlib>
 #include <cstdio>
 #include <limits>
 #include <thread>
+
+// (memory running out, when a test says so)
+static bool g_no_memory = false;
+void *operator new(size_t n)
+{
+	if (void *p = g_no_memory ? nullptr : std::malloc(n ? n : 1))
+		return p;
+	throw std::bad_alloc();
+}
+void operator delete(void *p) noexcept { std::free(p); }
+void operator delete(void *p, size_t) noexcept { std::free(p); }
 
 using namespace scenes;
 namespace mf = hifi::game::motionfeed;
@@ -308,7 +321,9 @@ namespace
 			afresh(&hill);
 			const double before = stand(a, 1);
 			a.motions("dan0", "idl1");
+			put(a.a.data(), 0x848, a.matrix[12] + 1.0f), put(a.a.data(), 0x84C, a.matrix[13] - 1.2f), put(a.a.data(), 0x850, a.matrix[14] + 3.0f), put(a.a.data(), 0x854, 1.0f);
 			const double emote = stand(a, 1, 120);
+			check(a.head() < 5, "a dance with someone to look at: the head the dance's (" + num(a.head(), 0) + " degrees)");
 			a.motions("idl0", "idl1");
 			check(before > 0.02 && emote < 0.02 && stand(a, 1, 240) > 0.02, "a dance over the standing: the feet the game's, and planted again after");
 			// a swing isn't one of those: its feet stay planted
@@ -468,6 +483,62 @@ namespace
 			if (k != 65)
 				off = std::max<double>(off, apart(got[k], b.out[k]));
 		check(off < 1e-4 && known == 1, "an address used again with another skeleton: begun afresh (" + num(off * 1000, 2) + " mm from a new one)");
+		// the Elvaan: both skeletons the same size and number of bones. One loaded where the other was, the same handle
+		{
+			body_data man, woman, place;
+			man.load(sk2(kBodies[2].rel)), woman.load(sk2(kBodies[3].rel));
+			place = man;
+			place.handle = addr(place.resource.data());
+			put(place.resource.data(), 0x14, addr(&place.handle));
+			recording look;
+			const bool have = look.load(kRecordings + "in_elvaan_f_look.bin") && man.resource.size() == woman.resource.size() && man.bones == woman.bones;
+			afresh(&hill);
+			actor e, w;
+			e.body = &place, w.body = &woman;
+			put(e.node.data(), 0xC, addr(&place.handle)), put(w.node.data(), 0xC, addr(&woman.handle));
+			frame();
+			e.at(look, 0), e.draw();
+			std::memcpy(&place.resource[0x30], &woman.resource[0x30], woman.resource.size() - 0x30);
+			frame();
+			e.at(look, 2), e.draw();
+			w.at(look, 2), w.draw();
+			check(have && !w.same() && e.out.size() == w.out.size() && std::memcmp(e.out.data(), w.out.data(), e.out.size() * sizeof(mo::bone)) == 0, "an Elvaan woman's skeleton loaded where a man's was: hers, begun afresh");
+		}
+		{
+			actor z;
+			afresh(&hill);
+			mf::set_zone(245);
+			stand(z, 0.2);
+			const uint32_t before = mf::test::get().known;
+			mf::set_zone(245);
+			const uint32_t still = mf::test::get().known;
+			mf::set_zone(0);
+			check(before == 1 && still == 1 && mf::test::get().known == 0, "another zone: everyone forgotten");
+		}
+		{
+			actor z;
+			afresh(&hill);
+			frame();
+			z.at(standing, 0);
+			z.out = z.pose;
+			g_no_memory = true;
+			bool threw = false, did = true;
+			try
+			{
+				did = mf::apply(uintptr_t(z.a.data()), uintptr_t(z.node.data()), z.body->at(), uintptr_t(z.matrix), z.out.data(), uint32_t(z.out.size()), seq);
+				mf::begin(++seq, nullptr);
+			}
+			catch (...)
+			{
+				threw = true;
+			}
+			g_no_memory = false;
+			frame();
+			z.at(standing, 2);
+			check(!threw && !did && z.draw(), "no memory left: left alone, nothing thrown into the game, and right again after");
+			afresh(&hill);
+			stand(a, 0.2);
+		}
 		// unseen for two seconds: forgotten
 		for (int k = 0; k < 130; ++k)
 			frame();
@@ -559,7 +630,7 @@ namespace
 		}
 		std::sort(took.begin(), took.end());
 		check(took[300] < 0.5, "40 characters, 24 of them adjusted: " + num(took[300], 3) + " ms a frame (1 in 100 over " + num(took[594], 3) + ")");
-		check(mf::test::get().faults == 0, "no fault in all of this");
+		check(mf::test::get().faults == 1, "no fault in all of this but the one without memory");
 	}
 }
 

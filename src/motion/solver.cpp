@@ -18,6 +18,7 @@ namespace hifi::motion
 		constexpr float kHipsDown = -0.42f, kHipsUp = 0.14f;
 		constexpr float kAnkleFlat = 24.0f * kDeg, kAnkleUneven = 15.0f * kDeg, kHipSwing = 38.0f * kDeg;
 		constexpr float kGroundApart = 0.35f, kFeetFade = 0.2f;
+		constexpr float kTread = 0.1f; // (seconds of a run without getting anywhere, against a wall, before the feet go with it)
 		constexpr float kSteep = 25.0f * kDeg, kSteepest = 32.0f * kDeg; // (where the hips go down further for the feet)
 		constexpr float kStepEdge = 0.06f, kStepSlide = 0.15f; // (a foot across a stair's edge: moved along itself to one step)
 		// Steps: the game puts a character on each at once, a jump of 25 cm at Lower Jeuno's; the body goes up along them
@@ -361,7 +362,7 @@ namespace hifi::motion
 				{
 					v3 at, toe, ankle0, normal;
 					quat keep, own;
-					float lift = 0, uneven = 0;
+					float lift = 0, uneven = 0, under = 0; // (under: the floor below it)
 				} g[2];
 				float hs[2] = {};
 				for (int i = 0; i < 2; ++i)
@@ -383,8 +384,13 @@ namespace hifi::motion
 						p.y = root.y;
 						if (!floor_at(in.ground, p, up, n) || std::fabs(up + root.y) > kGroundApart * std::max(1.0f, z))
 							wanted = false;
+						else
+							g[i].under = up + root.y;
 					}
 				}
+				// (at the start the feet are where they're going to be: nothing to fade from)
+				if (s.feet_share < 0.0f)
+					s.feet_share = wanted ? 1.0f : 0.0f;
 				s.feet_share = std::clamp(s.feet_share + (wanted ? dt : -dt) / kFeetFade, 0.0f, 1.0f);
 				if (s.feet_share <= 0.0f)
 				{
@@ -395,7 +401,10 @@ namespace hifi::motion
 				}
 				const float share = smooth(0, 1, s.feet_share);
 				const float legs = std::max(moving, std::clamp(in.swing_legs, 0.0f, 1.0f));
-				const bool stopping = !going && moving > 1e-3f;
+				// (a stop's run fades away; one that doesn't is a run against a wall, whose feet are the animation's)
+				s.tread = !going && moving > 1e-3f && moving >= s.moved ? s.tread + dt : 0.0f;
+				s.moved = moving;
+				const bool treading = s.tread > kTread, stopping = !going && moving > 1e-3f && !treading;
 				const quat from_yaw = axis(kY, -s.yaw), to_yaw = axis(kY, in.yaw);
 				const float rootH = -root.y;
 				const float toe_down = r.b.toe_height * r.scale[r.b.legs[0].hip][0] + 0.012f * z; // (a toe no higher than this is down)
@@ -446,6 +455,8 @@ namespace hifi::motion
 					}
 					if (stopping)
 						planted = f.stay == 1;
+					else if (treading)
+						planted = false;
 					// (onto one step of a stair: over a few frames, never in one)
 					v3 slip(f.slip), aim;
 					if (moving < 1.0f)
@@ -502,8 +513,11 @@ namespace hifi::motion
 					const auto up_at = [&](float d, float &up, v3 &n) {
 						v3 p = w.at + w.toe * d;
 						p.y = root.y;
+						// (a top beside it, or a drop, that it doesn't stand on: the floor its ankle is over)
 						if (!floor_at(in.ground, p, up, n))
 							up = rootH, n = kUp;
+						else if (std::fabs(up - rootH - w.under) > kGroundApart * std::max(1.0f, z))
+							up = rootH + w.under, n = kUp;
 					};
 					float a, c, m;
 					v3 n, unused;
@@ -884,7 +898,7 @@ namespace hifi::motion
 			s.yaw = in.yaw;
 			s.calm = 1.0f;
 			s.stride = 0.25f;
-			s.feet_share = 1.0f;
+			s.feet_share = -1.0f;
 			std::memcpy(s.speed, in.velocity, sizeof(s.speed));
 			for (state::planted_foot &f : s.foot)
 				f.stay = -1;

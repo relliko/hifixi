@@ -44,9 +44,9 @@ namespace hifi::bake
 
 	const std::wstring &ffxi_folder()
 	{
-		if (g_ffxi.empty())
-			g_ffxi = game_folder();
-		return g_ffxi;
+		// (first asked by any of several threads: the baker's, the motion's ground's, the game's)
+		static const std::wstring found = game_folder();
+		return g_ffxi.empty() ? found : g_ffxi;
 	}
 
 	void set_ffxi_folder(const std::wstring &folder)

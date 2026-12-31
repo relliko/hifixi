@@ -416,6 +416,108 @@ namespace
 		}
 	}
 
+	// What the branch review found: running without getting anywhere, a ledge beside a foot, a start where no feet are wanted
+	void test_review()
+	{
+		mo::skeleton sk;
+		mo::body b;
+		if (!load_body("mithra", sk, b))
+			return;
+		recording run, stand;
+		if (!run.load(kRecordings + "in_mithra_run.bin") || !stand.load(kRecordings + "in_mithra_look.bin"))
+			return;
+		const auto fresh = [] { auto s = std::make_unique<mo::state>(); std::memset(s.get(), 0, sizeof(mo::state)); return s; };
+		{
+			// standing, a run, and from `hit` on the same run held where it is (at several moments of a step: a foot is down in some)
+			uint32_t from = 0;
+			while (from + 240 < run.steps && !(run.step(from)[8] >= 1.0f && run.step(from + 239)[8] >= 1.0f && std::hypot(run.step(from)[5], run.step(from)[7]) > 1.0f))
+				from++;
+			const scenes::ground flat("run");
+			std::vector<mo::bone> pose(run.bones), out(run.bones);
+			double off = 0;
+			int looked = 0;
+			for (uint32_t hit = from + 30; hit < from + 90 && from + 240 < run.steps; hit += 6)
+			{
+				auto s = fresh();
+				const float *v0 = run.step(hit);
+				for (uint32_t i = 0; i < from + 240; ++i)
+				{
+					const float *v = run.step(i);
+					mo::input in;
+					run.fill(i, in);
+					pose.assign(run.pose(i), run.pose(i) + run.bones);
+					if (i >= hit)
+					{
+						for (mo::bone &p : pose)
+							for (int k = 0; k < 3; ++k)
+								p.m[9 + k] += v0[1 + k] - v[1 + k];
+						std::memcpy(in.root, v0 + 1, 12);
+						in.velocity[0] = in.velocity[1] = in.velocity[2] = 0;
+					}
+					in.pose = pose.data(), in.sk = &sk, in.b = &b, in.ground = &flat, in.stride = -1, in.dt = i ? 1.0 / 120 : 0;
+					mo::adjust(*s, in, mo::options(), out.data());
+					if (i > hit + 48 && std::fabs(s->yaw - in.yaw) < 0.02f) // (in its turn the body follows a little later, on purpose)
+						for (const mo::leg &l : b.legs)
+							off = std::max<double>(off, apart(out[l.ankle], pose[l.ankle])), looked++;
+				}
+			}
+			check(looked > 500 && off < 0.2, "running against a wall: the legs run on, an ankle " + num(off * 100, 1) + " cm from the game's at most");
+		}
+		mo::input in;
+		stand.fill(0, in);
+		in.sk = &sk, in.b = &b;
+		const float fwd[2] = { std::cos(in.yaw), -std::sin(in.yaw) };
+		const auto ahead = [&](const float *p) { return (p[0] - in.root[0]) * fwd[0] + (p[2] - in.root[2]) * fwd[1]; };
+		{
+			struct ledge : mo::surface // (the ground, and a top 60 cm over it from `edge` on)
+			{
+				float root[3], fwd[2], edge;
+				bool at(const float p[3], float &y, float n[3]) const override
+				{
+					y = root[1] - ((p[0] - root[0]) * fwd[0] + (p[2] - root[2]) * fwd[1] > edge ? 0.6f : 0.0f);
+					n[0] = n[2] = 0, n[1] = -1;
+					return true;
+				}
+			} g;
+			std::memcpy(g.root, in.root, 12), std::memcpy(g.fwd, fwd, 8);
+			const mo::bone *p = stand.pose(0);
+			float ankle = -9, toe = -9;
+			for (const mo::leg &l : b.legs)
+				ankle = std::max(ankle, ahead(&p[l.ankle].m[9])), toe = std::max(toe, ahead(&p[l.toe].m[9]));
+			g.edge = ankle + (toe - ankle) * 0.7f;
+			auto s = fresh();
+			std::vector<mo::bone> out(stand.bones);
+			double up = 0;
+			for (int i = 0; i < 120; ++i)
+			{
+				in.ground = &g, in.dt = i ? 1.0 / 60 : 0;
+				mo::adjust(*s, in, mo::options(), out.data());
+				for (const mo::leg &l : b.legs)
+					up = std::max<double>(up, p[l.ankle].m[10] - out[l.ankle].m[10]);
+			}
+			check(toe > ankle && up < 0.05, "a ledge 60 cm up under a toe: the foot stays down (" + num(up * 100, 1) + " cm up at most)");
+		}
+		{
+			struct below : mo::surface // (she stands on something the zone's ground doesn't have)
+			{
+				float y0;
+				bool at(const float *, float &y, float n[3]) const override { y = y0, n[0] = n[2] = 0, n[1] = -1; return true; }
+			} g;
+			g.y0 = in.root[1] + 0.5f;
+			auto s = fresh();
+			std::vector<mo::bone> out(stand.bones);
+			double off = 0;
+			for (int i = 0; i < 20; ++i)
+			{
+				in.ground = &g, in.dt = i ? 1.0 / 60 : 0;
+				mo::adjust(*s, in, mo::options(), out.data());
+				for (const mo::leg &l : b.legs)
+					off = std::max<double>(off, apart(out[l.ankle], in.pose[l.ankle]));
+			}
+			check(off < 0.02, "first seen on a crate the ground doesn't have: the feet the game's from the first frame (" + num(off * 100, 1) + " cm off at most)");
+		}
+	}
+
 	void test_time()
 	{
 		std::vector<recording> all;
@@ -738,6 +840,7 @@ int main()
 	test_steps();
 	test_robust();
 	test_steep();
+	test_review();
 	test_time();
 	std::printf("%d passed, %d failed\n", passes, failures);
 	return failures != 0;

@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstring>
 #include <memory>
+#include <new>
 #include <vector>
 #include <windows.h>
 
@@ -34,7 +35,8 @@ namespace hifi::game::motionfeed
 		{
 			uintptr_t resource = 0;
 			uint32_t handle = 0, header = 0;
-			uint64_t used = 0;
+			uint64_t used = 0, id = 0;     // (id: another one for every skeleton read)
+			std::vector<uint8_t> data;     // (as read: the Elvaan's two have the same size, bones and name)
 			bool body = false;
 			mo::skeleton sk;
 			mo::body b;
@@ -54,7 +56,7 @@ namespace hifi::game::motionfeed
 		struct one
 		{
 			uintptr_t actor = 0;
-			uint32_t handle = 0;    // (its skeleton's)
+			uint64_t skeleton = 0;  // (its frame_of's id)
 			uint32_t seq = 0;       // the frame it was last drawn in
 			double seen = 0;
 			float distance = 0;
@@ -79,7 +81,7 @@ namespace hifi::game::motionfeed
 			double now = 0, last = 0, tick = 0;
 			std::vector<one> known;
 			std::vector<std::unique_ptr<frame_of>> skeletons;
-			uint64_t uses = 0, unread = 0, faults = 0;
+			uint64_t uses = 0, ids = 0, unread = 0, faults = 0;
 			// the cost: this frame's so far, and the last 300 frames'
 			int64_t spent = 0;
 			float cost[300] = {};
@@ -175,6 +177,17 @@ namespace hifi::game::motionfeed
 				return false;
 			}
 		}
+		bool same_bytes(uintptr_t p, const uint8_t *data, size_t size)
+		{
+			__try
+			{
+				return std::memcmp(reinterpret_cast<const void *>(p), data, size) == 0;
+			}
+			__except (EXCEPTION_EXECUTE_HANDLER)
+			{
+				return false;
+			}
+		}
 		// 1 corrected, 0 left as it was, -1 it failed
 		int solve(mo::state &s, const mo::input &in, const mo::options &o, bone *out)
 		{
@@ -188,13 +201,14 @@ namespace hifi::game::motionfeed
 			}
 		}
 
+		// (another skeleton where one was, with the same handle: told by its bytes, 8 KB)
 		frame_of *skeleton_of(uintptr_t sk2, uint32_t handle, uint32_t header, uint32_t count)
 		{
 			g.uses++;
 			frame_of *oldest = nullptr;
 			for (const auto &f : g.skeletons)
 			{
-				if (f->resource == sk2 && f->handle == handle && f->header == header && f->sk.bones == count)
+				if (f->resource == sk2 && f->handle == handle && f->header == header && f->sk.bones == count && same_bytes(sk2 + 0x30, f->data.data(), f->data.size()))
 				{
 					f->used = g.uses;
 					return f.get();
@@ -216,6 +230,8 @@ namespace hifi::game::motionfeed
 			*oldest = frame_of();
 			oldest->resource = sk2, oldest->handle = handle, oldest->header = header, oldest->used = g.uses;
 			oldest->body = mo::read_skeleton(data.data(), data.size(), oldest->sk) && oldest->sk.bones == count && mo::find_body(oldest->sk, oldest->b);
+			oldest->id = ++g.ids;
+			oldest->data = std::move(data);
 			oldest->sk.bones = count; // (what it's looked up by, for one that isn't a body too)
 			return oldest;
 		}
@@ -269,7 +285,7 @@ namespace hifi::game::motionfeed
 
 			one *c = nullptr;
 			for (one &o : g.known)
-				if (o.actor == actor && o.handle == handle)
+				if (o.actor == actor && o.skeleton == sk->id)
 					c = &o;
 			if (c == nullptr)
 			{
@@ -280,7 +296,7 @@ namespace hifi::game::motionfeed
 					chosen += o.chosen;
 				g.known.emplace_back();
 				c = &g.known.back();
-				c->actor = actor, c->handle = handle;
+				c->actor = actor, c->skeleton = sk->id;
 				c->chosen = chosen < kMost;
 			}
 			const bool again = c->seq == seq && c->k != nullptr;
@@ -358,7 +374,9 @@ namespace hifi::game::motionfeed
 			in.fighting = k.fighting;
 			in.feet = known_move && whole && f.linked == 0 && upright;
 			const float ahead = std::hypot(f.look[0] - root[0], f.look[2] - root[2]);
-			in.look = f.look_valid >= 0.0f && ahead >= 0.3f && ahead < 100.0f && std::isfinite(f.look[1]);
+			// (an emote's or a weapon skill's head is its own: only a movement's own motion, or a swing, has it turned)
+			const bool its_own = whole || ((f.whole ^ f.family) & 0xFFFFFF) == 0;
+			in.look = its_own && f.look_valid >= 0.0f && ahead >= 0.3f && ahead < 100.0f && std::isfinite(f.look[1]);
 			if (in.look)
 				std::memcpy(in.target, f.look, 12);
 			in.ground = g.made != nullptr ? g.made : g.ground != nullptr && g.ground->zone() != 0 ? g.ground.get() : nullptr;
@@ -406,6 +424,11 @@ namespace hifi::game::motionfeed
 
 	void set_zone(uint32_t zone)
 	{
+		if (zone != g.zone)
+		{
+			g.known.clear();
+			g.skeletons.clear();
+		}
 		g.zone = zone;
 		if (g.ground != nullptr)
 			g.ground->want(zone); // (another than before: the old one's gone at once)
@@ -427,21 +450,21 @@ namespace hifi::game::motionfeed
 		g.known.erase(std::remove_if(g.known.begin(), g.known.end(), [](const one &o) { return g.now - o.seen > kForget; }), g.known.end());
 		// you first, then the nearest: as many as are adjusted. With more than that about, the distance they fade out at
 		// comes in to where the first one left out stands, so nobody's feet jump when the crowd changes
-		std::vector<one *> &order = []() -> std::vector<one *> & { static std::vector<one *> o; return o; }();
-		order.clear();
+		static one *order[kMostKnown];
+		size_t about = 0;
 		for (one &o : g.known)
 		{
 			o.chosen = false;
 			if (g.now - o.seen <= kGone && (o.actor == g.player || o.distance < kFar))
-				order.push_back(&o);
+				order[about++] = &o;
 		}
-		std::sort(order.begin(), order.end(), [](const one *a, const one *b) {
+		std::sort(order, order + about, [](const one *a, const one *b) {
 			const bool x = a->actor == g.player, y = b->actor == g.player;
 			return x != y ? x : a->distance < b->distance;
 		});
-		for (size_t i = 0; i < order.size() && i < kMost; ++i)
+		for (size_t i = 0; i < about && i < kMost; ++i)
 			order[i]->chosen = true;
-		const float to = order.size() > kMost ? std::max(1.0f, order[kMost]->distance) : kFar;
+		const float to = about > kMost ? std::max(1.0f, order[kMost]->distance) : kFar;
 		g.far_at += (to - g.far_at) * (1.0f - std::exp(-float(std::clamp(g.now - g.last, 0.0, 1.0)) * kSettle));
 	}
 
@@ -452,7 +475,15 @@ namespace hifi::game::motionfeed
 		if (!g.on || !g.camera || seq != g.seq || count < 64 || count > mo::kMaxBones)
 			return false;
 		const int64_t from = ticks();
-		const bool did = run(actor, node, sk2, matrix, bones, count, seq);
+		bool did = false;
+		try
+		{
+			did = run(actor, node, sk2, matrix, bones, count, seq);
+		}
+		catch (const std::bad_alloc &) // (no memory left: the bones as they were; nothing may be thrown into the game)
+		{
+			g.faults++;
+		}
 		g.spent += ticks() - from;
 		return did;
 	}
