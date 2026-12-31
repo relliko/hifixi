@@ -12,6 +12,7 @@ import glob
 import os
 import subprocess
 import sys
+import time
 
 here = os.path.dirname(os.path.abspath(__file__))
 root = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else os.path.dirname(here)
@@ -27,9 +28,14 @@ ARGS = {
     'fx_render_test': [r'build\test\fx_fire.bin', r'build\test\fx_cure.bin', r'build\test\fx_fastblade.bin',
                        r'build\test\fx_fountain.bin'],
 }
+GRASS_SHARES = 8
 runs = []
 for exe in sorted(glob.glob(os.path.join(build, '*_test.exe'))):
     name = os.path.splitext(os.path.basename(exe))[0]
+    if name == 'grass_test':
+        # (by far the longest: its sections in shares side by side, all of them the whole suite; main's "part")
+        runs[:0] = [(f'grass_test_{k}', [exe, 'part', str(k), str(GRASS_SHARES)], None) for k in range(1, GRASS_SHARES + 1)]
+        continue
     runs.append((name, [exe] + ARGS.get(name, []), None))
 runs.append(('engine_check', [os.path.join(build, 'engine_check.exe')], None))
 runs.append(('d3d8_unit', [os.path.join(build, 'd3d8', 'd3d8_unit.exe')], None))
@@ -46,8 +52,12 @@ missing = [r[0] for r in runs if not os.path.exists(r[1][0])]
 runs = [r for r in runs if os.path.exists(r[1][0])]
 
 
+took = {}
+
+
 def run(item):
     name, cmd, env_extra = item
+    began = time.time()
     env = dict(os.environ)
     if env_extra:
         env.update(env_extra)
@@ -59,13 +69,15 @@ def run(item):
         out, rc = 'TIMEOUT', -1
     with open(os.path.join(logs, name + '.log'), 'w', encoding='utf-8') as f:
         f.write(out)
+    took[name] = time.time() - began
     lines = [l.strip() for l in out.splitlines() if l.strip()]
     fails = [l for l in lines if l.startswith('FAIL')]
     return name, rc, (fails[0] if fails else (lines[-1] if lines else ''))
 
 
+WORKERS = max(4, min(12, (os.cpu_count() or 8) // 2)) # (each suite holds two processors or so: with 16 at once on 24, checks with a clock in them failed)
 results = {}
-with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+with concurrent.futures.ThreadPoolExecutor(max_workers=WORKERS) as pool:
     for name, rc, last in pool.map(run, [r for r in runs if r[0] not in GPU]):
         results[name] = (rc, last)
 for r in runs:
@@ -85,5 +97,6 @@ for name in sorted(results):
     print(f'{"ok  " if rc == 0 else "FAIL"} {name:22} rc={rc} {last[:150]}')
 for name in missing:
     print(f'miss {name:22} not built')
+print('the longest: ' + ', '.join(f'{n} {s:.0f} s' for n, s in sorted(took.items(), key=lambda x: -x[1])[:6]))
 print(f'{len(results)} suites, {bad} failed' + (f', {len(missing)} not built' if missing else '') + f'; logs in {logs}')
 sys.exit(bad)

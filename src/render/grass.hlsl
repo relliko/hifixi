@@ -26,8 +26,6 @@ StructuredBuffer<float4> actors : register(t2); // characters and monsters near:
 ByteAddressBuffer world : register(t1); // the world as drawn, copied before the blades
 ByteAddressBuffer zbuf : register(t3);  // and its depth
 
-static const uint kSegments = 4;
-
 // Whether a value is a number (not NaN, not infinite), by its bits: a compiler may fold an x != x test away, and
 // drivers differ in what their math makes of one (one GPU's min/max drops it, another's keeps it). Everything kept for
 // the next frame is read and written through finite_or (the ground's remembered colours and wear, the clouds carried
@@ -179,7 +177,7 @@ bool light_at(int2 p, float z, float3 P, out float3 n, out float share, out bool
 }
 
 // The blades' memory (u0): the ground's colour map first (below), then each baked point's record (kMemoryStride bytes:
-// 12 that held its learned ground colour before 0.59, unused since; then its wear: see wear_of)
+// 12 its light, point_light; then its wear: see wear_of)
 RWByteAddressBuffer memory : register(u0);
 static const uint kMemoryStride = 20;
 static const uint kMemoryBase = 512 + 1024 * 1024 * 8; // (the ground's colour map first: grass_render.cpp kFloorBytes)
@@ -215,13 +213,6 @@ float3 floor_colour(float3 p, out bool found)
 		}
 	}
 	return color.rgb * (0.22 / max(dot(color.rgb, float3(0.3, 0.59, 0.11)), 0.01));
-}
-
-float3 ground_colour(uint point_index, float3 p, bool first_vertex, out float seen_from)
-{
-	seen_from = 0.0;
-	bool found;
-	return floor_colour(p, found);
 }
 
 // The grass's wear (crowd.x rule bit 256; t2 after the sky: [kWear] the memory's clock now (seconds since it was
@@ -496,6 +487,76 @@ void blade_wind(float time, float2 root_xz, float seed, out float2 sway, out flo
 	sway = wind * 0.15 + blown;
 }
 
+// The grass (blade.z: this draw's blades a point, shade.z: blades a point where it's whole, shade.w: this draw's
+// segments; docs/grass.md). Many thin blades: spread over the ground between the
+// points, gathered in clumps that share a height and a lean, in broad thick and thin patches; further off fewer and
+// wider ones (each blade shrinks away by itself, no bands), never thinner than about a pixel. Each stands on the
+// ground's own height (the colour map's alpha) and is lit by how it faces: the sun wrapped round it, through it from
+// behind, a soft sheen along its bend, and dark down among the others.
+float blades_kept(float d) { return min(1.0, pow(8.0 / max(d, 0.1), 1.2)); } // (grass_render.cpp has the same)
+
+// The ground under a root: its colour as floor_colour gives it, and its height, smooth between the map's texels; only
+// the texels on the root's own surface (within 0.7 of a yalm of y)
+float3 floor_under(float3 p, inout float y)
+{
+	uint4 h = memory.Load4(0);
+	uint2 h2 = memory.Load2(16);
+	float4 sum = 0.0;
+	float whole = 0.0;
+	[branch] if (h2.y != 0)
+	{
+		float per = asfloat(h.z), half_size = 0.5 * float(h.w);
+		float2 s = float2((p.x - asfloat(h.x)) * per + half_size, (asfloat(h.y) - p.z) * per + half_size) - 0.5;
+		int2 q = int2(floor(s));
+		float2 f = s - floor(s);
+		if (all(q >= 0) && all(q < int(h.w) - 1))
+			[unroll] for (uint i = 0; i < 4; ++i)
+			{
+				uint2 o = uint2(i & 1, i >> 1);
+				uint2 t = memory.Load2(kFloorHeader + ((uint(q.y) + o.y) * h2.x + (uint(q.x) + o.x) * 2u) * 4u);
+				float4 c = float4(f16tof32(t.x), f16tof32(t.x >> 16), f16tof32(t.y), f16tof32(t.y >> 16));
+				float w = (o.x ? f.x : 1.0 - f.x) * (o.y ? f.y : 1.0 - f.y);
+				if (finite4(c) && abs(c.a - p.y) < 0.7)
+				{
+					sum += float4(max(c.rgb, 0.0), c.a) * w;
+					whole += w;
+				}
+			}
+	}
+	if (whole < 0.05)
+	{
+		bool found;
+		return floor_colour(p, found);
+	}
+	sum /= whole;
+	y = sum.a;
+	return lerp(dot(sum.rgb, float3(0.3, 0.59, 0.11)).xxx, sum.rgb, 0.8) * 0.8;
+}
+
+// A point's light, looked up once a frame by its first vertex and kept in its record (its first 12 bytes) for all its
+// blades, a frame late: the shadows' and the lamps' lookups are most of a blade's cost, and its blades stand within half
+// a yalm. (light.rgb and the sun's share as halves; the lamps' glow in 11, 11 and 10 bits, up to 4.)
+void point_light(uint point_index, float3 at, bool first_vertex, out float3 light, out float share, out float3 glow)
+{
+	const uint where = kMemoryBase + point_index * kMemoryStride;
+	uint3 v = memory.Load3(where);
+	// (nothing kept yet, a zone's first frame: each vertex looks it up itself. What's kept is never all zero)
+	[branch] if (first_vertex || (v.x | v.y) == 0)
+	{
+		float3 kept;
+		blade_light(at, kept, light, share, glow);
+		const uint3 q = uint3(saturate(sqrt(max(glow, 0.0) / 4.0)) * float3(2047.0, 2047.0, 1023.0) + 0.5);
+		light = min(max(finite_or(light, float3(0.0, 0.0, 0.0)), 1e-3), 1000.0);
+		v = uint3(f32tof16(light.x) | (f32tof16(light.y) << 16), f32tof16(light.z) | (f32tof16(saturate(finite_or(share, 0.0))) << 16), q.x | (q.y << 11) | (q.z << 22));
+		if (first_vertex)
+			memory.Store3(where, v);
+	}
+	light = float3(f16tof32(v.x), f16tof32(v.x >> 16), f16tof32(v.y));
+	share = f16tof32(v.y >> 16);
+	const float3 g = float3(v.z & 2047, (v.z >> 11) & 2047, v.z >> 22) / float3(2047.0, 2047.0, 1023.0);
+	glow = g * g * 4.0;
+}
+
 v2p vs_main(uint vid : SV_VertexID, uint iid : SV_InstanceID)
 {
 	v2p o;
@@ -503,20 +564,88 @@ v2p vs_main(uint vid : SV_VertexID, uint iid : SV_InstanceID)
 	o.motion = 0.0;
 	o.lit = 0.0;
 	o.facing = float3(0.0, -1.0, 0.0);
-	uint tuft = max(1, uint(blade.z));
-	float4 b = blades[iid / tuft + asuint(blade.w)];
-	uint k = iid % tuft;
-	float seed = frac(b.w + k * 0.61803);
-	float fade = saturate((eye.w - distance(b.xz, eye.xz)) / (0.25 * eye.w));
-	if (fade <= 0.0)
+	o.pos = float4(0.0, 0.0, -1.0, 1.0);
+	const uint tuft = max(1, uint(blade.z)), point_index = iid / tuft + asuint(blade.w), k = iid % tuft;
+	const float whole = shade.z;
+	const uint segments = uint(shade.w);
+	const float4 b = blades[point_index];
+	const float seed = frac(b.w + k * 0.61803);
+
+	// (the point's wear, written by its first blade wherever the camera looks)
+	float worn = 0.0, cut = 0.0;
+	[branch] if (wearing())
 	{
-		o.pos = float4(0.0, 0.0, -1.0, 1.0); // in front of the near plane: clipped
-		return o;
+		float2 wc = wear_of(point_index, b.xyz, k == 0 && vid == 0);
+		worn = saturate(wc.x * actors[kWear].z);
+		cut = wc.y;
 	}
 
-	// Where in the blade: row 0 is the root, kSegments the tip; side -1 or 1 (0 at the tip)
+	// (and its light)
+	bool native = false;
+	float share = 0.0, seen = 1.0;
+	float3 native_light = 1.0, native_glow = 0.0, all = 1.0, suns = 0.0;
+	[branch] if (blade_native())
+	{
+		native = true;
+		native_load();
+		point_light(point_index, b.xyz - float3(0.0, 0.1, 0.0), k == 0 && vid == 0, native_light, share, native_glow);
+		floor_light(all, suns);
+		// (the sun left at the root, from its share of the light there)
+		seen = saturate(share * dot(native_light, float3(0.2126, 0.7152, 0.0722)) / max(dot(suns, float3(0.2126, 0.7152, 0.0722)), 1e-4));
+	}
+
+	// Where: over the ground round the point, drawn in toward its clump's middle
+	const float a = hash(seed * 1.7 + 0.13) * 6.2831853;
+	const float spread = sqrt(hash(seed * 3.1 + 0.7)) * 0.55;
+	float2 at = b.xz + float2(cos(a), sin(a)) * spread;
+	// (nothing more of a blade off the screen: as far round its root as it reaches)
+	const float4 seen_at = mul(float4(at.x, b.y - 0.4, at.y, 1.0), view_proj);
+	const float2 margin = (0.7 + 1.9 * blade.x) * float2(length(float3(view_proj[0][0], view_proj[1][0], view_proj[2][0])), length(float3(view_proj[0][1], view_proj[1][1], view_proj[2][1])));
+	if (seen_at.w < -0.7 - 1.9 * blade.x || any(abs(seen_at.xy) > max(seen_at.w, 0.0) + margin))
+		return o;
+	static const float kClump = 0.75; // (yalms a clump)
+	float2 cell = floor(at / kClump), middle = 0.0, id = 0.0;
+	float nearest = 1e9;
+	[unroll] for (int i = 0; i < 9; ++i)
+	{
+		const int2 c = int2(cell) + int2(i % 3 - 1, i / 3 - 1);
+		const float2 r = float2(hash2(c), hash2(c + int2(7919, 104729)));
+		const float2 m = (float2(c) + r) * kClump, d = m - at;
+		const float d2 = dot(d, d);
+		if (d2 < nearest)
+		{
+			nearest = d2;
+			middle = m;
+			id = r;
+		}
+	}
+	const float2 out_of = at - middle; // (from the clump's middle: its blades lean out of it a little)
+	at = lerp(at, middle, 0.15);
+	const float thick = smoothstep(0.25, 0.7, noise2(at * 0.17) * 0.7 + noise2(at * 0.61) * 0.3);
+
+	// How many stand here at this distance; the last ones to stay shrink into the ground
+	const float away = distance(b.xz, eye.xz);
+	const float fade = saturate((eye.w - away) / (0.3 * eye.w));
+	const float keep = blades_kept(away);
+	const float count = whole * keep * lerp(0.6, 1.0, thick) * lerp(0.8, 1.0, id.x);
+	const float grown = saturate((count - float(k)) / (0.35 * count + 0.5));
+	if (fade <= 0.0 || grown <= 0.0)
+		return o;
+
+	float3 root = float3(at.x, b.y, at.y);
+	float3 g = floor_under(root, root.y);
+	root.y += 0.03;
+
+	[branch] if (native)
+	{
+		float3 kept = native_light / all;
+		g *= kept * (1.0 + kBladeShadeLift * saturate(1.0 - dot(kept, float3(0.3, 0.59, 0.11))));
+		o.lit = float4(0.0, share, ss_mode.z != 0 ? 1.0 : 0.0, 0.0);
+	}
+
+	// Row 0 the root, `segments` the tip
 	uint row, side;
-	if (vid < (kSegments - 1) * 6)
+	if (vid < (segments - 1) * 6)
 	{
 		uint q = vid / 6, c = vid % 6;
 		row = q + ((c == 2 || c == 3 || c == 5) ? 1 : 0);
@@ -524,106 +653,71 @@ v2p vs_main(uint vid : SV_VertexID, uint iid : SV_InstanceID)
 	}
 	else
 	{
-		uint c = vid - (kSegments - 1) * 6;
-		row = c == 2 ? kSegments : kSegments - 1;
+		uint c = vid - (segments - 1) * 6;
+		row = c == 2 ? segments : segments - 1;
 		side = c == 1 ? 1 : 0;
 	}
-	float t = row / float(kSegments);
+	const float t = float(row) / float(segments);
 
-	// The tuft: blades spread around the point, shorter towards its edge
-	float a = seed * 6.2831853;
-	float spread = sqrt(hash(seed * 3.1 + 0.7)) * 0.3;
-	float3 root = b.xyz + float3(cos(a * 2.7) * spread, 0.0, sin(a * 2.7) * spread);
-	root.y += 0.03; // a little into the ground (y is height, down is positive)
-
-	float seen_from;
-	float3 g = ground_colour(iid / tuft + asuint(blade.w), b.xyz + float3(0.0, 0.03, 0.0), k == 0 && vid == 0, seen_from);
-	// The ground's colour has the game's fog of the distance it was seen from in it: taken out here, the blade lit from
-	// what's left, and the fog at the blade's own distance put back over it below. (Lit straight from the fogged colour,
-	// a far blade's own shading darkened and greened the fog too: a darker patch on the haze-washed ground around it.)
-	// Seen from far into the fog, little of the ground is left in its colour: no more than a quarter is taken as the
-	// ground, so what's left of it isn't blown up.
-	[branch] if (hazy())
-	{
-		float clear = max(clear_at(seen_from), 0.25);
-		g = max((g - (1.0 - clear) * haze_colour()) / clear, 0.0);
-	}
-	// The blade's own light (blade_light, above): the sun's and the clouds' shadows at its root off the ground's colour
-	// (a little over the baked point, where the blade stands: the ground under a tuft's edge may lie a little higher or
-	// lower), so everything made of it below is in the shade with it; the lamps' glow goes on once the colour is made
-	bool native = false;
-	float3 native_light = 1.0, native_glow = 0.0;
-	[branch] if (blade_native())
-	{
-		native_load();
-		native = true;
-		float3 kept;
-		float share;
-		blade_light(float3(root.x, b.y - 0.1, root.z), kept, native_light, share, native_glow);
-		g *= kept;
-		o.lit = float4(0.0, share, ss_mode.z != 0 ? 1.0 : 0.0, 0.0);
-	}
-
-	// Trodden down and cut (wear_of): a cut blade is a stub kStub of its height, growing back slowly at first; a trodden
-	// one shorter, flattened along its lean and taking the ground's colour, so a worn-in patch reads as bare ground
-	float worn = 0.0, cut = 0.0;
-	[branch] if (wearing())
-	{
-		float2 wc = wear_of(iid / tuft + asuint(blade.w), b.xyz, k == 0 && vid == 0);
-		worn = saturate(wc.x * actors[kWear].z);
-		cut = wc.y;
-	}
-	static const float kStub = 0.15;
-	float flat = 0.8 * worn;
-	// Under settled snow: bowed over (shorter already: blade.x) and frosted from the tip down (below)
-	float snowed = 0.0;
+	float flat = 0.8 * worn, snowed = 0.0;
 	[branch] if (snowy())
 	{
 		snowed = actors[kSnow].w;
 		flat = max(flat, 0.4 * snowed);
 	}
+	const float vary = hash(seed * 13.17);
+	const float h = blade.x * lerp(0.33, 1.12, vary * vary) * lerp(0.65, 1.15, id.y) * lerp(0.6, 1.0, thick) * lerp(0.35, 1.0, grown) * fade
+		* lerp(0.07, 1.0, smoothstep(0.0, 1.0, 1.0 - cut)) * (1.0 - 0.4 * worn);
 
-	float h = blade.x * (0.55 + 0.7 * hash(seed * 13.17)) * (1.0 - 0.4 * spread / 0.3) * fade
-		* lerp(kStub, 1.0, smoothstep(0.0, 1.0, 1.0 - cut)) * (1.0 - 0.4 * worn);
-
-	// Pushed aside by whoever stands in it: away from each actor within its radius (and a few yalms of its
-	// height), harder the nearer, and flattened as much; back up as soon as they move on
 	float2 push = 0.0;
-	for (uint i = 0; i < (crowd.x & 0xFFFF); ++i)
+	for (uint n = 0; n < (crowd.x & 0xFFFF); ++n)
 	{
-		float4 ac = actors[i];
-		float2 d = root.xz - ac.xz;
-		float dist = length(d);
+		const float4 ac = actors[n];
+		const float2 d = root.xz - ac.xz;
+		const float dist = length(d);
 		if (dist < ac.w && abs(root.y - ac.y) < 3.0)
 		{
-			float s = 1.0 - dist / ac.w;
+			const float s = 1.0 - dist / ac.w;
 			push += (dist > 0.001 ? d / dist : float2(1.0, 0.0)) * s * s;
 		}
 	}
-	float pushed = min(length(push), 1.0); // (also darkens the blade a little: bent over, its brighter tip faces up)
+	const float pushed = min(length(push), 1.0);
 	if (pushed > 0.0)
 		push *= pushed / length(push);
-	float2 across = float2(cos(a), sin(a));
-	float2 lean = float2(-across.y, across.x) * (hash(seed * 5.3) < 0.5 ? -1.0 : 1.0);
-	float bend = 0.2 + 0.45 * hash(seed * 7.31);
+
+	// Which way it leans: its own way, its clump's, and out of the clump
+	const float own = hash(seed * 5.3) * 6.2831853, clump_way = id.x * 6.2831853;
+	float2 lean = 0.75 * float2(cos(own), sin(own)) + 0.6 * float2(cos(clump_way), sin(clump_way)) + 1.6 * out_of / kClump;
+	lean /= max(length(lean), 1e-3);
+	const float2 across = float2(-lean.y, lean.x);
+	const float bend = 0.2 + 0.6 * hash(seed * 7.31);
 	float2 sway;
 	float bowed;
 	blade_wind(color.w, root.xz, seed, sway, bowed);
+	const float shelter = lerp(0.45, 1.0, saturate(h / max(0.6 * blade.x, 1e-3))); // (short ones stand sheltered)
+	sway *= shelter;
+	bowed *= shelter;
+	const float down = max(pushed, flat);
 
-	float w = blade.y * (row == kSegments ? 0.0 : pow(1.0 - t, 0.8)) * (side ? 1.0 : -1.0);
+	// (thin near; as they thin out further off, wider, so the field stays as full; and about a pixel at least)
+	float half_width = blade.y * lerp(0.42, 0.7, hash(seed * 9.1)) * min(pow(keep, -0.55), 4.0) * lerp(0.5, 1.0, grown);
+	half_width *= lerp(1.0, 0.4, cut); // (a fresh cut's stubs thin too, or so many of them hide it)
+	half_width = max(half_width, (away * 2.0 / (length(float3(view_proj[0][0], view_proj[1][0], view_proj[2][0])) * max(float(ground.y), 1080.0))) * 0.4);
+	const float s = side ? 1.0 : -1.0;
+	const float w = half_width * (row == segments ? 0.0 : pow(1.0 - t * t, 0.7)) * s;
+	const float2 over = lean * (bend + 1.2 * flat) + sway * (1.0 - down); // (how far its tip comes over, a yalm of height)
 	float3 p = root;
-	float down = max(pushed, flat);
-	p.xz += across * w + (lean * (bend + 1.2 * flat) + sway * (1.0 - down)) * h * t * t + push * h * (0.5 * t + 0.6 * t * t);
-	const float sink = h * t * (1.0 - 0.25 * bend * t) * (1.0 - 0.6 * down);
+	p.xz += across * w + over * h * t * t + push * h * (0.5 * t + 0.6 * t * t);
+	const float sink = h * t * (1.0 - 0.3 * bend * t) * (1.0 - 0.6 * down);
 	p.y -= sink * (1.0 - bowed * t);
 	o.pos = mul(float4(p, 1.0), view_proj);
-	// Its motion (kMotion): the same point as the wind had it at the last frame's time, through the last frame's camera,
-	// against this one's (both without the jitter); how far it's pushed is taken as it is now
 	[branch] if (blade_motion())
 	{
 		float2 sway0;
 		float bowed0;
 		blade_wind(actors[kMotion + 8].x, root.xz, seed, sway0, bowed0);
+		sway0 *= shelter;
+		bowed0 *= shelter;
 		float3 q = p;
 		q.xz -= (sway - sway0) * (1.0 - down) * h * t * t;
 		q.y += sink * t * (bowed0 - bowed);
@@ -634,42 +728,61 @@ v2p vs_main(uint vid : SV_VertexID, uint iid : SV_InstanceID)
 		o.motion.z = o.pos.w;
 	}
 
-	// Colour: the ground's, turned towards the grass's hue at the ground's brightness; dark at the root
-	float lum = dot(g, float3(0.3, 0.59, 0.11));
-	float3 hue = color.rgb / max(dot(color.rgb, float3(0.3, 0.59, 0.11)), 0.01);
-	float3 grassy = lum * hue * (0.85 + 0.3 * hash(seed * 2.9)) + float3(0.04, 0.03, 0.0) * hash(seed * 4.1) * lum * 4.0;
-	float3 base = lerp(g, grassy, 0.55) * 0.6;
-	float3 tip = lerp(g, grassy, 0.8) * 1.25;
-	o.col = lerp(g, lerp(base, tip, t), fade) * (1.0 - 0.2 * down); // far blades sink into the ground's colour as they shrink
-	// (worn grass takes the ground's colour; a fresh cut's end paler, yellower)
+	// Its colour in the ground's light: the ground's, turned toward the grass's hue; some clumps yellower, a dry blade
+	// here and there; far off it goes back to the ground's own
+	const float lum = dot(g, float3(0.3, 0.59, 0.11));
+	const float3 hue = color.rgb / max(dot(color.rgb, float3(0.3, 0.59, 0.11)), 0.01);
+	float3 grassy = lum * hue * lerp(float3(0.9, 1.0, 0.95), float3(1.2, 1.02, 0.75), id.y * 0.7 + 0.3 * hash(seed * 4.1));
+	grassy = lerp(grassy, lum * float3(1.55, 1.15, 0.55), hash(seed * 21.7) < 0.05 ? 0.6 : 0.0);
+	float3 c = lerp(g, grassy, lerp(0.5, 0.75, t)) * lerp(1.0, 1.3, t);
+
+	// Its own light over the ground's
+	const float3 toward = normalize(eye.xyz - p);
+	float glint = 0.0;
+	float3 rel = 1.0;
+	[branch] if (native && ss_sun.w > 0.0)
+	{
+		const float3 up = float3(0.0, -1.0, 0.0), L = normalize(ss_sun.xyz);
+		const float2 bent = over + push;
+		const float amount = length(bent);
+		const float2 way = amount > 1e-3 ? bent / amount : lean;
+		float3 n = normalize(up * (2.0 * amount * t + 0.15) - float3(way.x, 0.0, way.y));
+		n = dot(n, toward) < 0.0 ? -n : n;
+		n = normalize(n + float3(across.x, 0.0, across.y) * s * 0.6);
+		const float f = max(saturate(-L.y), 0.2);
+		const float3 sun = suns * seen / f; // (the sun's light square on)
+		const float facing = dot(normalize(n + up * 1.2), L);
+		const float wrapped = saturate((facing + 0.3) / 1.3);
+		const float behind = pow(saturate(dot(-toward, L)), 3.0);
+		const float3 through = float3(1.45, 1.1, 0.35) * (1.15 * behind * lerp(0.25, 1.0, t));
+		const float3 mine = max(native_light - suns * seen, 0.0) + sun * (wrapped + through);
+		rel = mine / max(native_light, 1e-3);
+		const float3 half_way = normalize(L + toward + up * 1e-3); // (never none: a blade right in line with the sun)
+		glint = pow(saturate(dot(normalize(n + up * 0.35), half_way)), 20.0) * 0.10 * t * seen;
+		c *= rel;
+		c += glint * sun;
+	}
+	c *= lerp(lerp(0.5, 0.68, 1.0 - thick), 1.0, saturate(pow(t, 0.8) + 0.25 + 0.6 * saturate(away / 45.0)));
+	o.col = lerp(g, c, fade * lerp(0.6, 1.0, sqrt(keep))) * (1.0 - 0.15 * down);
 	o.col = lerp(o.col, g * 0.85, 0.55 * worn);
 	o.col = lerp(o.col, o.col * float3(1.15, 1.1, 0.75) + 0.015, 0.6 * cut * t);
-	// (frosted: the snow's white in the light the ground has (its brightness over a mid-grey ground's), the tips first)
 	[branch] if (snowed > 0.0)
 	{
-		float light = clamp(dot(g, float3(0.3, 0.59, 0.11)) / 0.3, 0.1, 1.8);
-		float frost = snowed * smoothstep(0.3, 1.0, t) * (0.6 + 0.4 * hash(seed * 8.7));
+		const float light = clamp(lum / 0.3, 0.1, 1.8);
+		const float frost = snowed * smoothstep(0.3, 1.0, t) * (0.6 + 0.4 * hash(seed * 8.7));
 		o.col = lerp(o.col, min(float3(0.88, 0.91, 0.96) * light, 1.0), 0.85 * frost);
 	}
-	// The lamps' glow on the blade (sun_shadows.hpp's sl_lit, as the zone's pass puts it on the ground: by the blade's
-	// colour, and its colour over the light it's lit with, faded by that light under a usual baked shade), none of it
-	// the sun's; and the word's parts that go with the vertex: its view depth, and the facing written, the world's up,
-	// leant toward the camera where that's above the camera's eye line (light_at turns a facing toward the camera)
 	[branch] if (native)
 	{
 		[branch] if (any(native_glow > 0.0))
 		{
-			// (the blade's colour over its light no more than 1: where the map has no ground for a blade its colour is the
-			// grass's own hue, as bright by night as by day, and would pass for a white one)
 			const float3 add = sl_lit(native_glow, o.col, min(o.col / max(native_light, 0.05), 1.0), saturate(kBladeBaked * native_light));
 			o.lit.y = sl_share(o.lit.y, o.col, add);
 			o.col += add;
 		}
 		o.lit.x = o.pos.w;
-		const float3 toward = normalize(eye.xyz - p);
 		o.facing = normalize(o.facing + toward * max(0.0, 0.15 - dot(o.facing, toward)));
 	}
-	// Into the game's fog as the ground around it is (o.pos.w: the view depth)
 	[branch] if (hazy())
 		o.col = lerp(haze_colour(), o.col, clear_at(o.pos.w));
 	return o;

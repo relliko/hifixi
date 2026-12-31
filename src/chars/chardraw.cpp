@@ -23,7 +23,7 @@
 #include "../zone/hemi_spec.hpp"
 #include "../zone/light_split.hpp"
 #include "../host/retire.hpp"
-#include "../host/shadercache.hpp"
+#include "../host/native_shaders.hpp"
 #include "../host/side_by_side.hpp"
 #include "../render/sun_shadows.hpp"
 #include <algorithm>
@@ -1580,6 +1580,19 @@ float4 pps(p2p i) : SV_Target
 		_device = nullptr;
 	}
 
+	std::vector<shaderwarm::job> char_shader_jobs()
+	{
+		const auto models = std::make_shared<const std::string>(std::string(light::kHlsl) + light::kHemiSpecHlsl + sun::hlsl("t7") + shine::kHlsl + kShader);
+		const auto blades = std::make_shared<const std::string>(kEnShader);
+		std::vector<shaderwarm::job> jobs;
+		for (const char *entry : { "vs", "ps", "ps_motion", "ps_light", "ps_light_motion", "cvs", "cps", "cps_ms", "sps", "ps_overlay", "ps_cloak" })
+			jobs.push_back({ models, "hifixi_chars", entry, std::strstr(entry, "vs") != nullptr ? "vs_5_0" : "ps_5_0",
+				std::strncmp(entry, "ps", 2) == 0 && std::strcmp(entry, "ps_cloak") != 0 && std::strcmp(entry, "ps_overlay") != 0 ? 6.0f : 0.1f });
+		for (const char *entry : { "svs", "sps", "pvs", "pps" })
+			jobs.push_back({ blades, "hifixi_enspells", entry, std::strstr(entry, "vs") != nullptr ? "vs_5_0" : "ps_5_0", 0.4f });
+		return jobs;
+	}
+
 	bool char_renderer::init(ID3D12Device *device, std::string &why)
 	{
 		release();
@@ -1592,32 +1605,20 @@ float4 pps(p2p i) : SV_Target
 			why = "d3dcompiler_47.dll isn't there";
 			return false;
 		}
-		struct entry
-		{
-			const char *name, *target;
-			void **out;
-		};
-		const entry entries[] = { { "vs", "vs_5_0", &_vs }, { "ps", "ps_5_0", &_ps }, { "ps_motion", "ps_5_0", &_ps_motion }, { "ps_light", "ps_5_0", &_ps_light }, { "ps_light_motion", "ps_5_0", &_ps_light_motion }, { "cvs", "vs_5_0", &_cvs }, { "cps", "ps_5_0", &_cps }, { "cps_ms", "ps_5_0", &_cps_ms }, { "sps", "ps_5_0", &_sps },
-			{ "ps_overlay", "ps_5_0", &_ps_overlay }, { "ps_cloak", "ps_5_0", &_ps_cloak },
-			{ "svs", "vs_5_0", &_en_svs }, { "sps", "ps_5_0", &_en_sps }, { "pvs", "vs_5_0", &_en_pvs }, { "pps", "ps_5_0", &_en_pps } };
-		// (side by side: the four pixel shaders take some 5 s each, once after each new build (shadercache), and the game's
-		// thread waits here; the compiler is free-threaded, and these threads make no Direct3D 12 call and take no lock of ours
+		void **const outs[] = { &_vs, &_ps, &_ps_motion, &_ps_light, &_ps_light_motion, &_cvs, &_cps, &_cps_ms, &_sps, &_ps_overlay, &_ps_cloak,
+			&_en_svs, &_en_sps, &_en_pvs, &_en_pps }; // (in the jobs' order)
+		// (side by side: the four pixel shaders take some 5 s each, once after each new build, and the game's thread waits
+		// here when they weren't compiled ahead (shaderwarm); the compiler is free-threaded, and these threads make no Direct3D 12 call and take no lock of ours
 		// but the cache folder's)
-		constexpr size_t kEntries = sizeof(entries) / sizeof(entries[0]);
+		constexpr size_t kEntries = sizeof(outs) / sizeof(outs[0]);
 		struct result
 		{
 			ID3DBlob *code = nullptr, *errors = nullptr;
 			HRESULT hr = E_FAIL;
 		} results[kEntries];
 		{
-			const std::string models = std::string(light::kHlsl) + light::kHemiSpecHlsl + sun::hlsl("t7") + shine::kHlsl + kShader, blades = kEnShader;
-			auto one = [&](size_t i) {
-				const entry &e = entries[i];
-				const bool en = e.out == &_en_svs || e.out == &_en_sps || e.out == &_en_pvs || e.out == &_en_pps;
-				const std::string &src = en ? blades : models;
-				results[i].hr = hifi::shadercache::compile(compile, src.data(), src.size(), en ? "hifixi_enspells" : "hifixi_chars", nullptr, nullptr, e.name, e.target,
-					D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &results[i].code, &results[i].errors);
-			};
+			const std::vector<shaderwarm::job> jobs = char_shader_jobs();
+			auto one = [&](size_t i) { results[i].hr = shaderwarm::compile(compile, jobs.at(i), &results[i].code, &results[i].errors); };
 			side_by_side(kEntries, 3, one);
 			// (one that failed with nothing said ran out of memory, four at once: again, alone)
 			for (size_t i = 0; i < kEntries; ++i)
@@ -1626,7 +1627,6 @@ float4 pps(p2p i) : SV_Target
 		}
 		for (size_t i = 0; i < kEntries; ++i)
 		{
-			const entry &e = entries[i];
 			ID3DBlob *const code = results[i].code, *const errors = results[i].errors;
 			if (FAILED(results[i].hr))
 			{
@@ -1645,7 +1645,7 @@ float4 pps(p2p i) : SV_Target
 			}
 			if (errors != nullptr)
 				errors->Release();
-			*e.out = code;
+			*outs[i] = code;
 		}
 
 		// (table 5: the texture at t2 and the descriptor after it, its detail map, at t6; root signature 1.0: descriptors
@@ -2359,6 +2359,12 @@ float4 ps_solid(v2p i) : SV_Target
 		_device = nullptr;
 	}
 
+	std::vector<shaderwarm::job> aura_shader_jobs()
+	{
+		const auto text = std::make_shared<const std::string>(kAuraShader);
+		return { { text, "hifixi_aura", "vs", "vs_5_0" }, { text, "hifixi_aura", "ps_copy", "ps_5_0" }, { text, "hifixi_aura", "ps_ring", "ps_5_0" }, { text, "hifixi_aura", "ps_solid", "ps_5_0" } };
+	}
+
 	bool aura_ring::init(ID3D12Device *device, std::string &why)
 	{
 		release();
@@ -2371,16 +2377,12 @@ float4 ps_solid(v2p i) : SV_Target
 			why = "d3dcompiler_47.dll isn't there";
 			return false;
 		}
-		struct entry
-		{
-			const char *name, *target;
-			void **out;
-		};
-		const entry entries[] = { { "vs", "vs_5_0", &_vs }, { "ps_copy", "ps_5_0", &_ps_copy }, { "ps_ring", "ps_5_0", &_ps_ring }, { "ps_solid", "ps_5_0", &_ps_solid } };
-		for (const entry &e : entries)
+		const std::vector<shaderwarm::job> jobs = aura_shader_jobs();
+		void **const outs[4] = { &_vs, &_ps_copy, &_ps_ring, &_ps_solid }; // (in the jobs' order)
+		for (size_t k = 0; k < 4; ++k)
 		{
 			ID3DBlob *code = nullptr, *errors = nullptr;
-			if (FAILED(hifi::shadercache::compile(compile, kAuraShader, std::strlen(kAuraShader), "hifixi_aura", nullptr, nullptr, e.name, e.target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errors)))
+			if (FAILED(shaderwarm::compile(compile, jobs[k], &code, &errors)))
 			{
 				why = std::string("the aura ring's shader didn't compile: ") + (errors != nullptr ? static_cast<const char *>(errors->GetBufferPointer()) : "?");
 				if (errors != nullptr)
@@ -2390,7 +2392,7 @@ float4 ps_solid(v2p i) : SV_Target
 			}
 			if (errors != nullptr)
 				errors->Release();
-			*e.out = code;
+			*outs[k] = code;
 		}
 		D3D12_DESCRIPTOR_RANGE range = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0 };
 		D3D12_ROOT_PARAMETER p[2] = {};

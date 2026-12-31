@@ -282,6 +282,12 @@ cl /nologo /MP /std:c++20 /O2 /MT /EHa /W4 /permissive- /utf-8 /DWIN32_LEAN_AND_
   tests\surroundings_test.cpp src\render\surroundings.cpp src\zone\zoneshadow.cpp src\zone\zone_gpu.cpp src\bake\zonemesh.cpp src\bake\dat.cpp src\bake\dat_core.cpp src\game\game.cpp ^
   /Fo"build\test\\" /Fe"build\surroundings_test.exe" /link /NOLOGO user32.lib d3d12.lib dxgi.lib || exit /b 1
 echo Built build\surroundings_test.exe
+rem The native renderers' shaders compiled ahead and the bar's count (src\host\shaderwarm.hpp): build\shaderwarm_test.exe
+cl /nologo /MP /std:c++20 /O2 /MT /EHa /W4 /permissive- /utf-8 /DWIN32_LEAN_AND_MEAN /DNOMINMAX /DNDEBUG /I src\render ^
+  tests\shaderwarm_test.cpp src\zone\draw.cpp src\zone\frame.cpp src\zone\zone_gpu.cpp src\zone\zoneshadow.cpp src\render\surroundings.cpp src\bake\zonemesh.cpp src\bake\dat.cpp src\bake\dat_core.cpp ^
+  src\game\game.cpp src\pack\memwatch.cpp src\chars\chardraw.cpp src\chars\charinject.cpp src\chars\cache.cpp src\chars\charframe.cpp src\chars\os2.cpp src\chars\tex.cpp ^
+  %PACK_CHARS% build\engine\worldfx_engine.lib /Fo"build\test\\" /Fe"build\shaderwarm_test.exe" /link /NOLOGO user32.lib d3d12.lib dxgi.lib || exit /b 1
+echo Built build\shaderwarm_test.exe
 rem The en-spell effects offline, on the GPU (tests\enspell_view.cpp; poses from tests\enspell_poses.py, a GIF from
 rem tools\enspell_gif.py): build\enspell_view.exe <poses.bin> <out folder> <frames> <dat> [dat...]
 cl /nologo /MP /std:c++20 /O2 /MT /EHa /W4 /permissive- /utf-8 /DWIN32_LEAN_AND_MEAN /DNOMINMAX /DNDEBUG /D_CRT_SECURE_NO_WARNINGS /I src\render ^

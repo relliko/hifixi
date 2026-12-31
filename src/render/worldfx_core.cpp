@@ -3592,7 +3592,7 @@ void worldfx::draw_panel(const ui &u)
 			set_config("GrassDistance", g.look.distance);
 		if (u.slider_float("Blade height (yalms)", &g.look.height, 0.1f, 1.5f, "%.2f"))
 			set_config("GrassHeight", g.look.height);
-		if (u.slider_int("Blades per tuft", &g.look.tuft, 1, 12))
+		if (u.slider_int("Grass thickness", &g.look.tuft, 1, 12))
 			set_config("GrassTuft", g.look.tuft);
 		if (u.slider_float("Fireflies at night (0 = none)", &g.look.fireflies, 0.0f, 2.0f, "%.2f"))
 			set_config("Fireflies", g.look.fireflies);

@@ -9,7 +9,7 @@
 #include "surroundings.hpp"
 #include "gpu_crash.hpp"
 #include "../host/retire.hpp"
-#include "../host/shadercache.hpp"
+#include "../host/native_shaders.hpp"
 #include "../zone/zoneshadow.hpp" // (cube_face)
 #include <algorithm>
 #include <chrono>
@@ -271,12 +271,11 @@ float4 ps_blur(float4 at : SV_Position) : SV_Target
 			if (errors != nullptr)
 				errors->Release();
 			ID3DBlob *code[3] = {};
-			const char *const entry[3] = { "vs", "ps_sky", "ps_blur" };
+			const std::vector<shaderwarm::job> jobs = shader_jobs(); // (vs, ps_sky, ps_blur)
 			for (int i = 0; i < 3 && ok; ++i)
 			{
 				errors = nullptr;
-				ok = SUCCEEDED(hifi::shadercache::compile(compile, kShader, std::strlen(kShader), "hifixi_surroundings", nullptr, nullptr, entry[i], i == 0 ? "vs_5_0" : "ps_5_0",
-					D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code[i], &errors));
+				ok = SUCCEEDED(shaderwarm::compile(compile, jobs[i], &code[i], &errors));
 				if (errors != nullptr)
 					errors->Release();
 			}
@@ -578,5 +577,11 @@ float4 ps_blur(float4 at : SV_Position) : SV_Target
 		let_go();
 		g.refused = false;
 		g.where = place();
+	}
+
+	std::vector<shaderwarm::job> shader_jobs()
+	{
+		const auto text = std::make_shared<const std::string>(kShader);
+		return { { text, "hifixi_surroundings", "vs", "vs_5_0" }, { text, "hifixi_surroundings", "ps_sky", "ps_5_0" }, { text, "hifixi_surroundings", "ps_blur", "ps_5_0" } };
 	}
 }

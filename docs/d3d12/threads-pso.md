@@ -166,7 +166,14 @@ Shader and PSO creation:
 - `src/host/shadercache.hpp:1-10, 103`: HiFi XI's own shaders' D3DCompile results kept on disk
   (`bootloader\hifixi-shader-cache`), keyed by source, entry, target, flags, defines and the build stamp. Folder set
   at `src/backend/backend.cpp:397`. Callers: chardraw.cpp:1452, fxrender.cpp:356, render2d.cpp:627, temporal.cpp:275,
-  upscale.cpp:253, world_render.cpp:218, zone/draw.cpp:651, zoneshadow.cpp:192. These still compile on the game thread when nothing is cached.
+  upscale.cpp:253, world_render.cpp:218, zone/draw.cpp:651, zoneshadow.cpp:192.
+  The zone's, characters' and surroundings' are compiled ahead into that folder by `src/host/shaderwarm.hpp`: 4 threads below
+  normal priority, started in the plugin's `Initialize`; D3DCompile only, no D3D12 call, no lock of ours but the cache
+  folder's and the meter's. `follow_native`, `follow_nativechars` and `follow_shine` (src/plugin/main.cpp) make nothing
+  until `shaderwarm::ready()`; the game draws its own zone and characters till then. A new shader goes in its renderer's
+  `*_shader_jobs()` list, which init compiles from too (tests/shaderwarm_test.cpp: init compiles nothing itself).
+  The small ones (2D, effects, world, upscale) still compile on the game thread when nothing is cached (0.2 s in all).
+- `src/host/shadermeter.hpp`: how far all of those and World FX's are, for the bar (`draw_loading`, src/plugin/main.cpp).
 - `src/d3d8/compile.cpp:1-10, 316-324`: our d3d8.dll keeps every shader key met in `keys.bin` and compiles missing
   ones on up to 4 below-normal worker threads at device creation (`src/d3d8/device.cpp:233`). A shipped cache covers
   the first session.
@@ -202,6 +209,9 @@ Present:
 - **2026-11-01, seconds of frozen title screen at every start.** The native renderers compiled their HLSL on the game
   thread each boot (about 4 s, 2.3 s in the zone renderer). Fix aaaf1ee: `shadercache.hpp`. A progress bar can't be
   drawn while a synchronous compile blocks the frame.
+- **2026-12-30, 36 s of frozen title screen at the first start of a new build.** The cache is empty then, and the zone's
+  two lit pixel shaders had grown to 11 s and more each, one after the other on the game thread, after the characters'.
+  Fix: `shaderwarm.hpp` (compiled ahead on threads, the renderers made after), and a progress bar.
 - **2026-11-02 01:31, deadlock with GPU-based validation on (not a GPU hang).** Game thread: `on_frame_mark` ->
   `worldfx::on_world_end` holding `g.mutex` -> grass draw -> SetGraphicsRootSignature -> waits on the debug layer's
   lock. AMD FSR presenter thread: DXGI Present (holding the debug layer's lock) -> DXGI's own list Reset -> our

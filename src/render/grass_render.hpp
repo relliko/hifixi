@@ -248,6 +248,8 @@ namespace grass
 	// Lamps whose glow the shading pass adds, at most (the nearest lit ones in view: the add-on picks them)
 	constexpr uint32_t kMaxLamps = 16;
 
+	constexpr int kBladesATuft = 6;
+
 	struct look
 	{
 		// Which of the passes this draw makes: all of them (the world's end, as before); the blades alone, into the
@@ -259,7 +261,7 @@ namespace grass
 		float height = 0.5f;    // yalms, before the per-blade variation
 		float width = 0.03f;    // half the base, yalms
 		float color[3] = { 0.33f, 0.52f, 0.16f }; // the hue; brightness comes from the ground
-		int tuft = 5;           // blades per baked point
+		int tuft = 5;           // how thick it grows: kBladesATuft blades per baked point near, for each
 		float time = 0.0f;      // seconds, for the wind
 		const float *actors = nullptr; // characters and monsters near: x, y, z (their feet), radius each
 		uint32_t actor_count = 0;      // (at most kMaxActors are used)
@@ -1098,6 +1100,7 @@ namespace grass
 		uint32_t _blade_count = 0;
 		float _cell_size = 16.0f;
 		std::vector<blade_file::cell> _cells;
+		std::vector<std::pair<float, float>> _cell_heights; // (each one's points' lowest and highest y)
 		ID3D12Resource *_wet = nullptr;    // the zone's wet mask's words (upload heap), and where it lies
 		float _wet_x0 = 0.0f, _wet_z0 = 0.0f, _wet_square = 0.5f;
 		uint32_t _wet_width = 0, _wet_height = 0, _wet_words_a_row = 0;

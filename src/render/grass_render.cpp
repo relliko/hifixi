@@ -6,6 +6,7 @@
 #include "gpu_crash.hpp"
 #include "sun_shadows.hpp"
 #include "../zone/light_split.hpp" // (its word's HLSL and format alone: the blades write it, grass.hlsl ps_light)
+#include "../host/shadermeter.hpp"
 #include <d3dcompiler.h>
 #include <algorithm>
 #include <atomic>
@@ -189,11 +190,10 @@ namespace grass
 		};
 		// The clouds' steps along a view ray and toward the light at each quality (look::weather_fx::cloud_quality)
 		constexpr UINT kCloudSteps[3][2] = { { 16, 3 }, { 24, 4 }, { 32, 6 } };
-		// Each point's memory (grass.hlsl kMemoryStride): its ground colour (12 bytes), then when its trampling wears off
+		// Each point's memory (grass.hlsl kMemoryStride): its light (12 bytes, a frame late: point_light), then when its trampling wears off
 		// and when it has grown back from a cut (f32 seconds on the memory's clock, 0 never)
 		constexpr UINT kMemoryStride = 20;
-		constexpr UINT kSegments = 4;                              // per blade, the last one a triangle
-		constexpr UINT kVerticesPerBlade = (kSegments - 1) * 6 + 3;
+		constexpr uint32_t kMaxRuns = 1024;                        // draws of blades at most (every cell within 200 yalms: 551)
 		// A firefly's home every this many grass points at the usual amount (3 points a square yalm: one in 20)
 		constexpr float kFireflyStride = 120.0f; // (was 60: too many, 2026-10-29)
 		// Rain: the rain map's window around the camera (squares a side: 128 yalms at 0.5), moved in steps of
@@ -462,7 +462,7 @@ namespace grass
 
 		struct cell_run
 		{
-			uint32_t first, count, tuft;
+			uint32_t first, count, tuft, segments = 0; // (blades a point; a blade's segments)
 		};
 
 		bool same_samples(const DXGI_SAMPLE_DESC &a, const DXGI_SAMPLE_DESC &b)
@@ -1902,10 +1902,12 @@ namespace grass
 			std::vector<std::string> errors(kShaderEntryCount);
 			std::vector<char> failed(kShaderEntryCount, 0);
 			std::atomic<size_t> next{ 0 };
+			const size_t metered = hifi::shadermeter::add(kShaderEntryCount, std::vector<float>(kShaderEntryCount, 0.3f).data()); // (for the bar on the screen)
 			const auto work = [&] {
-				for (size_t i; (i = next.fetch_add(1)) < kShaderEntryCount;)
+				for (size_t i; (i = next.fetch_add(1)) < kShaderEntryCount; hifi::shadermeter::finish(metered + i))
 					try // (an exception leaving a thread ends the game)
 					{
+						hifi::shadermeter::start(metered + i);
 						failed[i] = !compile(whole, kShaderEntries[i].entry, kShaderEntries[i].target, code.blobs[i], errors[i]);
 					}
 					catch (...)
@@ -5224,6 +5226,14 @@ namespace grass
 		_blade_count = file.blade_count();
 		_cell_size = file.cell_size;
 		_cells = file.cells;
+		_cell_heights.clear();
+		for (const blade_file::cell &c : _cells)
+		{
+			std::pair<float, float> y(1e9f, -1e9f);
+			for (uint32_t i = c.first; i < c.first + c.count; ++i)
+				y = { std::min(y.first, file.blades[size_t(i) * 4 + 1]), std::max(y.second, file.blades[size_t(i) * 4 + 1]) };
+			_cell_heights.push_back(y);
+		}
 		if (!forget_colours(error))
 		{
 			unload();
@@ -5634,11 +5644,11 @@ namespace grass
 		}
 
 		// The cells that reach within the draw distance of the camera (across the ground), merged into runs
-		// Far grass is thinner: tufts are whole within 40% of the distance, half to 70%, a quarter beyond, each
-		// band drawn with its own tuft size (so far grass costs less, rather than being drawn and hidden)
-		const UINT tuft = l.tuft < 1 ? 1 : static_cast<UINT>(l.tuft);
-		const UINT tufts[3] = { tuft, std::max(1u, (tuft + 1) / 2), std::max(1u, (tuft + 3) / 4) };
-		cell_run runs[512];
+		// Far grass is thinner (so it costs less, rather than being drawn and hidden)
+		const UINT blades = static_cast<UINT>(std::clamp(l.tuft, 1, 64) * kBladesATuft);
+		cell_run runs[kMaxRuns];
+		float seen_vp[16] = {};
+		multiply(cam.view, cam.proj, seen_vp);
 		uint32_t run_count = 0;
 		const float reach2 = l.distance * l.distance;
 		for (const blade_file::cell &c : _cells)
@@ -5651,11 +5661,34 @@ namespace grass
 			const float d2 = dx * dx + dz * dz;
 			if (d2 > reach2 || c.count == 0)
 				continue;
-			const UINT band = d2 < reach2 * 0.16f ? 0 : d2 < reach2 * 0.49f ? 1 : 2;
-			if (run_count != 0 && runs[run_count - 1].first + runs[run_count - 1].count == c.first && runs[run_count - 1].tuft == tufts[band])
+			// As many blades a point as the cell's nearest corner keeps (grass.hlsl blades_kept), fewer segments
+			// further off; out of the camera's sight one a point (its wear still kept)
+			const float d = std::sqrt(d2);
+			const float keep = std::min(1.0f, std::pow(8.0f / std::max(d, 0.1f), 1.2f));
+			uint32_t want = std::max(1u, uint32_t(std::ceil(keep * float(blades))));
+			want = want > 12 ? (want + 3) / 4 * 4 : want;
+			uint32_t segments = d < 6.0f ? 4u : d < 16.0f ? 3u : d < 32.0f ? 2u : 1u;
+			const auto &hy = _cell_heights[size_t(&c - _cells.data())];
+			const float over = 1.0f + 1.5f * std::max(l.height, 0.0f); // (how far a blade reaches past its point)
+			const float lo[3] = { x0 - over, hy.first - over, z0 - over }, hi[3] = { x0 + _cell_size + over, hy.second + 0.5f, z0 + _cell_size + over };
+			uint32_t outside = 15;
+			for (int corner = 0; corner < 8; ++corner)
+			{
+				const float p[3] = { corner & 1 ? hi[0] : lo[0], corner & 2 ? hi[1] : lo[1], corner & 4 ? hi[2] : lo[2] };
+				float q[4];
+				for (int j = 0; j < 4; ++j)
+					q[j] = p[0] * seen_vp[j] + p[1] * seen_vp[4 + j] + p[2] * seen_vp[8 + j] + seen_vp[12 + j];
+				outside &= (q[0] < -q[3] ? 1u : 0u) | (q[0] > q[3] ? 2u : 0u) | (q[1] < -q[3] ? 4u : 0u) | (q[1] > q[3] ? 8u : 0u);
+			}
+			if (outside != 0)
+			{
+				want = 1;
+				segments = 1;
+			}
+			if (run_count != 0 && runs[run_count - 1].first + runs[run_count - 1].count == c.first && runs[run_count - 1].tuft == want && runs[run_count - 1].segments == segments)
 				runs[run_count - 1].count += c.count;
-			else if (run_count < 512)
-				runs[run_count++] = { c.first, c.count, tufts[band] };
+			else if (run_count < kMaxRuns)
+				runs[run_count++] = { c.first, c.count, want, segments };
 		}
 		// The water cells within its distance, merged into runs (corners in a row)
 		cell_run water_runs[256];
@@ -5750,7 +5783,7 @@ namespace grass
 		constants[23] = l.time;
 		constants[24] = l.height * (1.0f - 0.45f * (snow_lies ? snow_cover : 0.0f)); // (pressed down under settled snow)
 		constants[25] = l.width;
-		constants[26] = static_cast<float>(tuft);
+		constants[26] = static_cast<float>(blades);
 		const uint32_t ground_info[4] = { ground_pitch, static_cast<uint32_t>(rt_desc.Width), rt_desc.Height, ground_kind };
 		std::memcpy(&constants[28], ground_info, sizeof(ground_info));
 		// The actors near, into this frame's upload buffer (the slots go round: earlier frames may still read theirs)
@@ -6650,6 +6683,7 @@ namespace grass
 			std::memcpy(blade_constants, constants, sizeof(constants));
 			for (int i = 48; i < 52; ++i)
 				blade_constants[i] = 0.0f;
+			blade_constants[50] = static_cast<float>(blades);
 			ID3D12Resource *blade_map = nullptr;
 			if (blade_block)
 			{
@@ -6729,7 +6763,11 @@ namespace grass
 				std::memcpy(&bits, &run_tuft, 4);
 				list->SetGraphicsRoot32BitConstant(0, bits, kFirstBladeConstant - 1);
 				list->SetGraphicsRoot32BitConstant(0, runs[i].first, kFirstBladeConstant);
-				list->DrawInstanced(kVerticesPerBlade, runs[i].count * runs[i].tuft, 0, 0);
+				const float segments = static_cast<float>(runs[i].segments);
+				std::memcpy(&bits, &segments, 4);
+				list->SetGraphicsRoot32BitConstant(0, bits, 51); // (shade.w)
+				list->DrawInstanced((runs[i].segments - 1) * 6 + 3, // (the last segment a triangle)
+					runs[i].count * runs[i].tuft, 0, 0);
 				stats.blades += runs[i].count * runs[i].tuft;
 				stats.draws++;
 			}

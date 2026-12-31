@@ -1,6 +1,6 @@
 @echo off
 rem Builds chosen offline tests only, after "build.cmd quick" (which builds the engine they link): the names of build.cmd's
-rem test blocks to build, any of cloth grass zoneinject charinject modelactor charsdata charmodel zoneview surroundings actorsdraw motion motionplay ground motionfeed engine (the render engine they link). "build.cmd" builds them all; this is for iterating on one.
+rem test blocks to build, any of shaderwarm cloth grass zoneinject charinject modelactor charsdata charmodel zoneview surroundings actorsdraw motion motionplay ground motionfeed engine (the render engine they link). "build.cmd" builds them all; this is for iterating on one.
 setlocal
 cd /d "%~dp0.."
 set "VSDIR="
@@ -29,6 +29,14 @@ set "GROUND=src\motion\ground.cpp src\bake\collision.cpp src\bake\dat.cpp src\ba
 
 :next
 if "%~1"=="" exit /b 0
+if /i "%~1"=="shaderwarm" (
+  if not exist build\test\shaderwarm mkdir build\test\shaderwarm
+  cl /nologo /MP /std:c++20 /O2 /MT /EHa /W4 /permissive- /utf-8 /DWIN32_LEAN_AND_MEAN /DNOMINMAX /DNDEBUG /I src\render ^
+    tests\shaderwarm_test.cpp src\zone\draw.cpp src\zone\frame.cpp src\zone\zone_gpu.cpp src\zone\zoneshadow.cpp src\render\surroundings.cpp src\bake\zonemesh.cpp src\bake\dat.cpp src\bake\dat_core.cpp ^
+    src\game\game.cpp src\pack\memwatch.cpp src\chars\chardraw.cpp src\chars\charinject.cpp src\chars\cache.cpp src\chars\charframe.cpp src\chars\os2.cpp src\chars\tex.cpp ^
+    %PACK_CHARS% build\engine\worldfx_engine.lib /Fo"build\test\shaderwarm\\" /Fe"build\shaderwarm_test.exe" /link /NOLOGO user32.lib d3d12.lib dxgi.lib || exit /b 1
+  echo Built build\shaderwarm_test.exe
+)
 if /i "%~1"=="grass" (
   cl /nologo /std:c++17 /O2 /MT /EHsc /W4 /permissive- /utf-8 /DWIN32_LEAN_AND_MEAN /DNOMINMAX /DNDEBUG /I src\render ^
     tests\grass_test.cpp build\engine\worldfx_engine.lib /Fo"build\test\\" /Fe"build\grass_test.exe" /link /NOLOGO || exit /b 1
@@ -53,7 +61,7 @@ if /i "%~1"=="modelactor" (
     src\bake\dat.cpp src\bake\dat_core.cpp src\game\game.cpp /Fo"build\test\\" /Fe"build\modelactor_test.exe" /link /NOLOGO /DYNAMICBASE:NO user32.lib d3d12.lib dxgi.lib || exit /b 1
   echo Built build\modelactor_test.exe
 )
-if /i "%~1"=="engine" call build_engine.cmd build\engine || exit /b 1
+if /i "%~1"=="engine" call .\build_engine.cmd build\engine || exit /b 1
 if /i "%~1"=="charsdata" (
   cl /nologo /O2 /MT /EHsc /std:c++17 /W4 /permissive- /utf-8 /DWIN32_LEAN_AND_MEAN /DNOMINMAX /DNDEBUG tests\chars_data_test.cpp src\chars\os2.cpp src\chars\tex.cpp ^
     /Fo"build\test\charsdata\\" /Fe"build\chars_data_test.exe" /link /NOLOGO || exit /b 1

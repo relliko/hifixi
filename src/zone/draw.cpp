@@ -24,7 +24,7 @@
 #include "light_split.hpp"
 #include "zone_gpu.hpp"
 #include "../host/retire.hpp"
-#include "../host/shadercache.hpp"
+#include "../host/native_shaders.hpp"
 #include "../render/sun_shadows.hpp"
 #include <algorithm>
 #include <atomic>
@@ -724,6 +724,17 @@ light_out ps_light(v2p i)
 		_device = nullptr;
 	}
 
+	std::vector<shaderwarm::job> zone_shader_jobs()
+	{
+		std::string source = std::string(light::kHlsl) + light::kHemiSpecHlsl + sun::hlsl("t6") + kShader;
+#ifdef ZONE_GBUF
+		if (const char *mode = std::getenv("ZONE_GBUF"); mode != nullptr && *mode != '0')
+			source = std::string("#define GBUF ") + mode + "\n" + source;
+#endif
+		const auto text = std::make_shared<const std::string>(std::move(source));
+		return { { text, "hifixi_zone", "vs", "vs_5_0", 0.1f }, { text, "hifixi_zone", "ps", "ps_5_0", 14.0f }, { text, "hifixi_zone", "ps_light", "ps_5_0", 14.0f } };
+	}
+
 	bool zone_renderer::init(ID3D12Device *device, std::string &why)
 	{
 		release();
@@ -736,16 +747,11 @@ light_out ps_light(v2p i)
 			why = "d3dcompiler_47.dll isn't there";
 			return false;
 		}
-		std::string source = std::string(light::kHlsl) + light::kHemiSpecHlsl + sun::hlsl("t6") + kShader;
-#ifdef ZONE_GBUF
-		if (const char *mode = std::getenv("ZONE_GBUF"); mode != nullptr && *mode != '0')
-			source = std::string("#define GBUF ") + mode + "\n" + source;
-#endif
+		const std::vector<shaderwarm::job> jobs = zone_shader_jobs(); // (vs, ps, ps_light)
 		for (int k = 0; k < 3; ++k)
 		{
 			ID3DBlob *code = nullptr, *errors = nullptr;
-			if (FAILED(hifi::shadercache::compile(compile, source.data(), source.size(), "hifixi_zone", nullptr, nullptr, k == 0 ? "vs" : k == 1 ? "ps" : "ps_light", k == 0 ? "vs_5_0" : "ps_5_0",
-					D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errors)))
+			if (FAILED(shaderwarm::compile(compile, jobs[k], &code, &errors)))
 			{
 				why = std::string("the zone shader didn't compile: ") + (errors != nullptr ? static_cast<const char *>(errors->GetBufferPointer()) : "?");
 				if (errors != nullptr)
