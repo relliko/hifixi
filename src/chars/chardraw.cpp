@@ -1862,7 +1862,7 @@ float4 pps(p2p i) : SV_Target
 		{
 			c.shine[0] = 1.0f;
 			c.shine[1] = o.shine.fade;
-			c.shine[2] = o.has_cubes ? float(std::min(o.shine.ready, 2u)) : 0.0f;
+			c.shine[2] = o.has_cubes && o.cubes.ptr != 0 ? float(std::min(o.shine.ready, 2u)) : 0.0f;
 			c.shine[3] = float(o.shine.front & 1);
 			std::memcpy(c.shine_sky, o.shine.sky, 12);
 			std::memcpy(c.shine_side, o.shine.side, 12);
@@ -1883,7 +1883,11 @@ float4 pps(p2p i) : SV_Target
 		ID3D12DescriptorHeap *const heap = cache::heap();
 		const bool motion = t.motion_rtv.ptr != 0 && t.samples == 1, light = t.light_rtv.ptr != 0 && t.samples == 1;
 		ID3D12PipelineState *const pso = pipeline(t, light ? (motion ? kModelLightMotion : kModelLight) : motion ? kModelMotion : kModel);
-		if (_root == nullptr || heap == nullptr || pso == nullptr || o.cubes.ptr == 0 || !f.camera || f.models == 0)
+		if (_root == nullptr || heap == nullptr || pso == nullptr || !f.camera || f.models == 0)
+			return false;
+		// (no cubes' views handed over: their place in the heap all the same, a table must be set; shine.z 0, never read)
+		D3D12_GPU_DESCRIPTOR_HANDLE cubes = o.cubes;
+		if (D3D12_CPU_DESCRIPTOR_HANDLE none; cubes.ptr == 0 && !cache::reserved(4, none, cubes))
 			return false;
 		// The frame's constants (rewritten for each draw of the frame: the same values) and its models'
 		const D3D12_GPU_VIRTUAL_ADDRESS base = write_frame(f, o, f.view_proj, 0);
@@ -1898,7 +1902,7 @@ float4 pps(p2p i) : SV_Target
 		list->SetGraphicsRootSignature(_root);
 		list->SetGraphicsRootConstantBufferView(0, base);
 		list->SetGraphicsRootShaderResourceView(3, base + kModelsAt);
-		list->SetGraphicsRootDescriptorTable(9, o.cubes);
+		list->SetGraphicsRootDescriptorTable(9, cubes);
 		// The sun's shadows and the lamps' glow (sun_shadows.hpp): World FX's last frame's block; its buffer (when it has
 		// one) held for this list (the reference handed to retire now: the +2 rule covers what's recorded this frame).
 		// While the zone's sun isn't known (the login screen, a Mog House) the sun's shadows can't be applied (which light
