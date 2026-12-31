@@ -82,7 +82,7 @@ They're kept in the `bootloader` folder (`worldfx-grass\` and the others).
 
 A texture pack is a folder of sharper, higher-resolution copies of the game's textures, made from your own game's files. HiFi XI doesn't come with one and never downloads one: nothing of the game's data ships with it. If you don't have a pack, there is nothing to do and nothing changes: HiFi XI looks exactly as it does without this section, and the menu's **Texture pack** section only says how to get one.
 
-**Getting one.** If you already have a pack, put it in `bootloader\hifixi-pack`. Or make one on your own PC from your own game's files with [hifixi-enhanced-textures](https://github.com/relliko/hifixi-enhanced-textures): its tool, `hifixi-texpack`, writes the pack straight into that folder (about 45 minutes on a fast graphics card, longer on a slower one; a quicker pack with the scenery only is an option). While it works, the menu shows how far it has got and about how long is left (it pauses while the game is running).
+**Getting one.** If you already have a pack, put it in `bootloader\hifixi-pack`. Or make one on your own PC from your own game's files: download `hifixi-texpack` from [hifixi-enhanced-textures](https://github.com/relliko/hifixi-enhanced-textures/releases/latest), close the game, double-click it and press **Make and set up**. It makes the pack, puts it in that folder and turns it on (about 45 minutes on a fast graphics card, longer on a slower one). While it works, the menu shows how far it has got and about how long is left (it pauses while the game is running).
 
 **With a pack.** Put the `hifixi-pack` folder in your `bootloader` folder (`bootloader\hifixi-pack\pack.idx` and the `pack-000.bin`... files beside it). The menu's **The game's own** tab then shows **Use the texture pack** (off by default) and what it found. Turned on:
 
@@ -90,7 +90,7 @@ A texture pack is a folder of sharper, higher-resolution copies of the game's te
 - the pack's textures are kept on the graphics card, not in the game's own memory, so the game stays as light as without it;
 - anything the pack doesn't have is drawn as the game's own, so nothing goes missing;
 - `/hifi textures compare` shows the game's own textures again until you use it a second time, to compare;
-- a pack made with heights (`hifixi-texpack heights`) also gives **Relief from the texture pack**: stones, bricks and bark catch the light by their own bumps. **Depth from the texture pack (experimental)**, off by default, makes cobbles and bricks stand out of the surface.
+- a pack with relief (`hifixi-texpack` 0.3 adds it by itself; run it over a pack made with 0.2 to add it) also gives **Relief from the texture pack**: stones, bricks and bark catch the light by their own bumps. **Depth from the texture pack (experimental)**, off by default, makes cobbles and bricks stand out of the surface.
 
 A pack copied from another PC works as long as it's whole and made for this version of HiFi XI. If it isn't (a file missing or cut short, or damaged), the menu says what's wrong and HiFi XI simply draws the game's own textures: copy the folder again, then `/hifi textures reload`. A pack made for an older or newer HiFi XI is refused the same way, and the menu says which: update HiFi XI, or get a pack made for this version. A pack made from another version of the game's files still works; only the textures the game changed since are drawn as the game's own, and the menu says so.
 
