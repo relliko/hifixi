@@ -12,6 +12,7 @@
 #include <d3d12.h>
 #include "../render/grass_render.hpp" // (grass::list_state)
 #include "shine.hpp"
+#include "../host/pipewarm.hpp"
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -19,6 +20,9 @@
 namespace hifi::chars::inject
 {
 	bool prepare(ID3D12Device *device, std::string &why);
+	// The same on a thread of its own, every pipeline for a world of these formats made too (pipewarm.hpp): called each
+	// present till it's up (then as prepare's true) or failed (why)
+	pipewarm::state prepare_ahead(ID3D12Device *device, const pipewarm::formats &world, std::string &why);
 	void release();
 	void set_options(bool per_pixel, bool detail = false);
 	// The mip bias the texture pack's textures are sampled with (log2 of the world's width over the screen's under FSR, at

@@ -199,31 +199,80 @@ namespace hifi::zone::inject
 	// The renderer is made and let go outside the mutex, only swapped in and out under it: with the debug layer,
 	// dgVoodoo's thread runs our hooks (on_barrier, on_heaps, on_marker: the mutex) inside its device lock, and making
 	// device objects under the mutex took the two in the other order (a hang; the native character session's catch)
-	bool prepare(ID3D12Device *device, std::string &why)
+	namespace
 	{
+		struct parts
+		{
+			std::unique_ptr<zone_renderer> renderer;
+			std::unique_ptr<zone_shadow> shadow, second;
+		};
+		pipewarm::ahead<parts> g_ahead; // (the game's thread's)
+
+		// (either thread's, no lock held) world: with every pipeline too. Whether the renderer's there
+		bool make(ID3D12Device *device, const pipewarm::formats *world, parts &p, std::string &why)
+		{
+			const auto shadows = [&] {
+				std::string shadow_why;
+				p.shadow = std::make_unique<zone_shadow>();
+				if (!p.shadow->init(device, shadow_why))
+					p.shadow.reset(); // (the zone still draws: its shadows come from the bake then)
+				p.second = std::make_unique<zone_shadow>();
+				if (p.shadow == nullptr || !p.second->init(device, shadow_why))
+					p.second.reset(); // (interiors then cast nothing)
+			};
+			std::unique_ptr<pipewarm::piece> counted;
+			if (world != nullptr)
+				counted = std::make_unique<pipewarm::piece>(1.0f);
+			p.renderer = std::make_unique<zone_renderer>();
+			if (!p.renderer->init(device, why))
+				p.renderer.reset();
+			else if (world != nullptr)
+				p.renderer->make_pipelines(*world);
+			if (counted != nullptr)
+				counted->run(shadows);
+			else
+				shadows();
+			return p.renderer != nullptr;
+		}
+
+		bool up(ID3D12Device *device)
 		{
 			std::lock_guard<std::mutex> lock(g.mutex);
-			if (g.device == device && g.renderer != nullptr && g.renderer->ready())
-				return true;
+			return g.device == device && g.renderer != nullptr && g.renderer->ready();
 		}
-		std::unique_ptr<zone_renderer> made;
-		std::unique_ptr<zone_shadow> made_shadow, made_second;
+
+		bool install(ID3D12Device *device, parts &p);
+	}
+
+	bool prepare(ID3D12Device *device, std::string &why)
+	{
+		if (up(device))
+			return true;
+		parts p;
 		if (device != nullptr)
-		{
-			made = std::make_unique<zone_renderer>();
-			if (!made->init(device, why))
-			{
-				made->release();
-				made.reset();
-			}
-			std::string shadow_why;
-			made_shadow = std::make_unique<zone_shadow>();
-			if (!made_shadow->init(device, shadow_why))
-				made_shadow.reset(); // (the zone still draws: its shadows come from the bake then)
-			made_second = std::make_unique<zone_shadow>();
-			if (made_shadow == nullptr || !made_second->init(device, shadow_why))
-				made_second.reset(); // (interiors then cast nothing)
-		}
+			make(device, nullptr, p, why);
+		return install(device, p);
+	}
+
+	pipewarm::state prepare_ahead(ID3D12Device *device, const pipewarm::formats &world, std::string &why)
+	{
+		if (up(device))
+			return pipewarm::state::up;
+		if (device == nullptr)
+			return pipewarm::state::failed;
+		std::unique_ptr<parts> p;
+		const pipewarm::state s = g_ahead.poll(device, [world](ID3D12Device *d, parts &made, std::string &w) { return make(d, &world, made, w); }, p, why);
+		if (s == pipewarm::state::up)
+			install(device, *p);
+		return s;
+	}
+
+	namespace
+	{
+	bool install(ID3D12Device *device, parts &p)
+	{
+		std::unique_ptr<zone_renderer> made = std::move(p.renderer);
+		std::unique_ptr<zone_shadow> made_shadow = std::move(p.shadow), made_second = std::move(p.second);
 		std::unique_ptr<zone_renderer> old;
 		std::unique_ptr<zone_shadow> old_shadow, old_second;
 		ID3D12DescriptorHeap *old_rtv = nullptr, *old_dsv = nullptr;
@@ -254,9 +303,11 @@ namespace hifi::zone::inject
 		std::lock_guard<std::mutex> lock(g.mutex);
 		return g.renderer != nullptr && g.renderer->ready();
 	}
+	}
 
 	void release()
 	{
+		g_ahead.forget();
 		light::release(); // (both passes' target: let go with either)
 		std::unique_ptr<zone_renderer> old;
 		std::unique_ptr<zone_shadow> old_shadow, old_second;

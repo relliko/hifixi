@@ -89,7 +89,6 @@ namespace hifi::chars::inject
 		};
 		state g;
 		constexpr D3D12_RESOURCE_STATES kMotionRead = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
-		constexpr DXGI_FORMAT kMotionFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;
 
 		// The en-spells' time in seconds: set_clock's, else the performance counter's
 		double effect_time()
@@ -426,24 +425,74 @@ namespace hifi::chars::inject
 
 	// (No device call while the mutex is held: dgVoodoo's recording thread takes it inside our hooks, which with the
 	// debug layer run inside its device lock; the renderer is made, and the old one let go, outside it)
-	bool prepare(ID3D12Device *device, std::string &why)
+	namespace
 	{
+		struct parts
+		{
+			std::unique_ptr<char_renderer> renderer;
+			std::unique_ptr<aura_ring> aura;
+		};
+		pipewarm::ahead<parts> g_ahead; // (the game's thread's)
+
+		// (either thread's, no lock held) world: with every pipeline too
+		bool make(ID3D12Device *device, const pipewarm::formats *world, parts &p, std::string &why)
+		{
+			p.renderer = std::make_unique<char_renderer>();
+			if (!p.renderer->init(device, why))
+				return false;
+			// (the aura ring's: without it, no aura; the models still drawn)
+			p.aura = std::make_unique<aura_ring>();
+			std::string aura_why;
+			if (!p.aura->init(device, aura_why))
+				p.aura.reset();
+			if (world != nullptr)
+			{
+				p.renderer->make_pipelines(*world);
+				if (p.aura)
+					p.aura->make_pipelines(*world);
+			}
+			return true;
+		}
+
+		bool up(ID3D12Device *device)
 		{
 			std::lock_guard<std::mutex> lock(g.mutex);
-			if (g.device == device && g.renderer && g.renderer->ready())
-				return true;
+			return g.device == device && g.renderer && g.renderer->ready();
 		}
+
+		void install(ID3D12Device *device, parts &p);
+	}
+
+	bool prepare(ID3D12Device *device, std::string &why)
+	{
+		if (up(device))
+			return true;
+		parts p;
+		if (device == nullptr || !make(device, nullptr, p, why))
+			return false;
+		install(device, p);
+		return true;
+	}
+
+	pipewarm::state prepare_ahead(ID3D12Device *device, const pipewarm::formats &world, std::string &why)
+	{
+		if (up(device))
+			return pipewarm::state::up;
 		if (device == nullptr)
-			return false;
-		auto made = std::make_unique<char_renderer>();
-		if (!made->init(device, why))
-			return false;
-		// (the aura ring's: without it, no aura; the models still drawn)
-		auto made_aura = std::make_unique<aura_ring>();
-		std::string aura_why;
-		if (!made_aura->init(device, aura_why))
-			made_aura.reset();
-		std::unique_ptr<char_renderer> old;
+			return pipewarm::state::failed;
+		std::unique_ptr<parts> p;
+		const pipewarm::state s = g_ahead.poll(device, [world](ID3D12Device *d, parts &made, std::string &w) { return make(d, &world, made, w); }, p, why);
+		if (s == pipewarm::state::up)
+			install(device, *p);
+		return s;
+	}
+
+	namespace
+	{
+	void install(ID3D12Device *device, parts &p)
+	{
+		std::unique_ptr<char_renderer> made = std::move(p.renderer), old;
+		std::unique_ptr<aura_ring> made_aura = std::move(p.aura);
 		std::unique_ptr<aura_ring> old_aura;
 		ID3D12DescriptorHeap *rtv = nullptr, *dsv = nullptr;
 		ID3D12Resource *t = nullptr, *scene = nullptr;
@@ -466,11 +515,12 @@ namespace hifi::chars::inject
 		drop(dsv);
 		drop(t);
 		drop(scene);
-		return true;
+	}
 	}
 
 	void release()
 	{
+		g_ahead.forget();
 		light::release(); // (both passes' target: let go with either)
 		std::unique_ptr<char_renderer> old;
 		std::unique_ptr<aura_ring> old_aura;

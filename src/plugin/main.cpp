@@ -396,6 +396,7 @@ class hifixi final : public IPlugin
 	bool m_zone_casters_set = false; // (the zone's sun shadow cascades handed to World FX: worldfx::set_zone_casters)
 	bool m_charslot_refused = false; // (native characters: likewise the character slots)
 	bool m_chardata_refused = false; // (native characters: likewise the model draw's stub)
+	uint32_t m_late_pipelines = 0; // (note_late_pipelines: how many the log has)
 	bool m_nativechars_refused = false; // (native characters: likewise their renderer)
 	uint32_t m_textures_failed = 0; // (native characters: the textures that couldn't be read, as the log last said)
 	double m_textures_failed_at = -1e9;
@@ -766,6 +767,26 @@ class hifixi final : public IPlugin
 		hifi::game::charmodel::set_enspell(actor, element);
 	}
 
+	// What the native renderers' pipelines are made ahead for: the world as our d3d8.dll makes it (one sample unless the
+	// game's own settings ask for more; those are made at their first draw then), and a line in the log for each that was
+	// made at a draw all the same
+	static hifi::pipewarm::formats world_formats()
+	{
+		hifi::pipewarm::formats f;
+		f.world = worldfx::float_world() ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_R8G8B8A8_UNORM;
+		return f;
+	}
+	void note_late_pipelines()
+	{
+		const uint32_t n = hifi::pipewarm::late().made.load(std::memory_order_relaxed);
+		if (n == m_late_pipelines)
+			return;
+		m_late_pipelines = n;
+		char line[160];
+		std::snprintf(line, sizeof(line), "HiFi XI: %u pipelines made at a draw so far, not ahead (the longest %u ms)", n, hifi::pipewarm::late().longest_ms.load(std::memory_order_relaxed));
+		hifi::backend::log(0, line);
+	}
+
 	// (native characters) HiFi XI's own character draw (its renderer made for the game's device first), its per-pixel
 	// option; and whether models are left to it now: their data recorded, the renderer ready, and the characters' end
 	// markers coming through (no more than 8 behind those sent)
@@ -776,7 +797,7 @@ class hifixi final : public IPlugin
 		ID3D12Device *const device = worldfx::attached();
 		if (want && hifi::shaderwarm::ready() && !m_nativechars_refused && device != nullptr && !hifi::chars::inject::ready())
 		{
-			if (!hifi::chars::inject::prepare(device, why))
+			if (hifi::chars::inject::prepare_ahead(device, world_formats(), why) == hifi::pipewarm::state::failed)
 			{
 				m_nativechars_refused = true; // (not tried again: the game draws its characters itself)
 				hifi::backend::log(1, ("HiFi XI: the native character renderer not made: " + why).c_str());
@@ -903,12 +924,14 @@ class hifixi final : public IPlugin
 		ID3D12Device *const device = worldfx::attached();
 		if (!hifi::game::zonedraw::in() && !m_native_refused && device != nullptr && hifi::game::zoneslot::in() && hifi::shaderwarm::ready())
 		{
-			if (!hifi::zone::inject::prepare(device, why) || !hifi::game::zonedraw::start(why))
+			const hifi::pipewarm::state made = hifi::zone::inject::prepare_ahead(device, world_formats(), why);
+			const bool waiting = made == hifi::pipewarm::state::waiting; // (on its thread: the game draws its zone meanwhile)
+			if (!waiting && (made == hifi::pipewarm::state::failed || !hifi::game::zonedraw::start(why)))
 			{
 				m_native_refused = true; // (not tried again: the game draws its zone itself)
 				hifi::backend::log(1, ("HiFi XI: the native zone draw not started: " + why).c_str());
 			}
-			else
+			else if (!waiting)
 				hifi::backend::log(0, "HiFi XI: the native zone draw in (17CBA8 through our stub; the renderer made)");
 		}
 		hifi::zone::inject::set_options(hifi::game::option_on("zone", "perpixel", hifi::zone::options::kPerPixelByDefault));
@@ -1051,7 +1074,7 @@ class hifixi final : public IPlugin
 		if (g_gui->Begin("##hifixi_loading", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_AlwaysAutoResize |
 				ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav))
 		{
-			g_gui->Text("HiFi XI is preparing its shaders: %u of %u", l.done, l.total);
+			g_gui->Text(l.pipelines ? "HiFi XI is preparing its shaders for your graphics card: %u of %u" : "HiFi XI is preparing its shaders: %u of %u", l.done, l.total);
 			char percent[16];
 			std::snprintf(percent, sizeof(percent), "%d%%", int(l.fraction * 100.0f));
 			g_gui->PushStyleColor(ImGuiCol_PlotHistogram, ImVec4(0.89f, 0.71f, 0.38f, 1.0f)); // (the menu's accent)
@@ -1413,6 +1436,7 @@ public:
 			follow_nativechars();
 			follow_enspell();
 			follow_native();
+			note_late_pipelines();
 			follow_modelactor();
 			follow_upscale();
 			follow_jitter();

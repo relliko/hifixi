@@ -1779,16 +1779,51 @@ float4 pps(p2p i) : SV_Target
 		return true;
 	}
 
+	uint64_t char_renderer::pipeline_key(const char_target &t, int k)
+	{
+		const bool motion = k == kModelMotion || k == kModelLightMotion;
+		return uint64_t(t.rtv_format) | uint64_t(t.dsv_format) << 8 | uint64_t(t.samples) << 16 | uint64_t(k) << 24 |
+			(motion ? uint64_t(t.motion_format) << 32 : 0);
+	}
+
 	ID3D12PipelineState *char_renderer::pipeline(const char_target &t, int k)
 	{
-		const bool model = k == kModel || k == kModelMotion || k == kModelLight || k == kModelLightMotion;
-		const bool motion = k == kModelMotion || k == kModelLightMotion, light = k == kModelLight || k == kModelLightMotion;
-		const uint64_t key = uint64_t(t.rtv_format) | uint64_t(t.dsv_format) << 8 | uint64_t(t.samples) << 16 | uint64_t(k) << 24 |
-			(motion ? uint64_t(t.motion_format) << 32 : 0);
+		const uint64_t key = pipeline_key(t, k);
 		const auto known = _pipelines.find(key);
 		if (known != _pipelines.end())
 			return known->second;
-		D3D12_GRAPHICS_PIPELINE_STATE_DESC d = {};
+		D3D12_GRAPHICS_PIPELINE_STATE_DESC d;
+		describe(t, k, d);
+		ID3D12PipelineState *const pso = pipewarm::make_late(_device, d);
+		_pipelines[key] = pso;
+		return pso;
+	}
+
+	void char_renderer::make_pipelines(const pipewarm::formats &world)
+	{
+		char_target t;
+		t.rtv_format = world.world;
+		t.dsv_format = world.depth;
+		t.samples = world.samples;
+		t.motion_format = kMotionFormat;
+		std::vector<pipewarm::group> groups;
+		for (int k : { kModelLightMotion, kModelLight, kModelMotion, kModel, kComposite, kEnShell, kEnSprites, kOverlay, kCloak })
+		{
+			if (world.samples > 1 && (k == kModelLightMotion || k == kModelLight || k == kModelMotion))
+				continue; // (one target alone in a multisampled world: begin)
+			pipewarm::wanted w = { pipeline_key(t, k), {} };
+			describe(t, k, w.desc);
+			const bool model = k == kModelLightMotion || k == kModelLight || k == kModelMotion || k == kModel;
+			groups.push_back({ { w }, model ? 3.0f : 0.1f });
+		}
+		pipewarm::make_all(_device, groups, _pipelines);
+	}
+
+	void char_renderer::describe(const char_target &t, int k, D3D12_GRAPHICS_PIPELINE_STATE_DESC &d) const
+	{
+		const bool model = k == kModel || k == kModelMotion || k == kModelLight || k == kModelLightMotion;
+		const bool motion = k == kModelMotion || k == kModelLightMotion, light = k == kModelLight || k == kModelLightMotion;
+		d = {};
 		const bool en = k == kEnShell || k == kEnSprites, extra = k == kOverlay || k == kCloak;
 		d.pRootSignature = en ? _en_root : _root;
 		ID3DBlob *const vs = static_cast<ID3DBlob *>(model || extra ? _vs : k == kEnShell ? _en_svs : k == kEnSprites ? _en_pvs : _cvs);
@@ -1856,11 +1891,6 @@ float4 pps(p2p i) : SV_Target
 			b.DestBlend = b.DestBlendAlpha = D3D12_BLEND_INV_SRC_ALPHA;
 			b.BlendOp = b.BlendOpAlpha = D3D12_BLEND_OP_ADD;
 		}
-		ID3D12PipelineState *pso = nullptr;
-		if (FAILED(_device->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&pso))))
-			pso = nullptr;
-		_pipelines[key] = pso;
-		return pso;
 	}
 
 	// The frame's constants (seen through view_proj) and its models' into half `part` of its seq's slot; its GPU address
@@ -2436,12 +2466,35 @@ float4 ps_solid(v2p i) : SV_Target
 
 	ID3D12PipelineState *aura_ring::pipeline(DXGI_FORMAT format, int kind)
 	{
-		const uint64_t key = uint64_t(format) | uint64_t(kind) << 32;
+		const uint64_t key = pipeline_key(format, kind);
 		const auto known = _pipelines.find(key);
 		if (known != _pipelines.end())
 			return known->second;
+		D3D12_GRAPHICS_PIPELINE_STATE_DESC d;
+		describe(format, kind, d);
+		ID3D12PipelineState *const pso = pipewarm::make_late(_device, d);
+		_pipelines[key] = pso;
+		return pso;
+	}
+
+	void aura_ring::make_pipelines(const pipewarm::formats &world)
+	{
+		if (world.samples > 1)
+			return; // (no aura there)
+		std::vector<pipewarm::group> groups;
+		for (int kind : { aura_copy, aura_ring_copy, aura_solid })
+		{
+			pipewarm::wanted w = { pipeline_key(world.world, kind), {} };
+			describe(world.world, kind, w.desc);
+			groups.push_back({ { w }, 0.1f });
+		}
+		pipewarm::make_all(_device, groups, _pipelines);
+	}
+
+	void aura_ring::describe(DXGI_FORMAT format, int kind, D3D12_GRAPHICS_PIPELINE_STATE_DESC &d) const
+	{
 		void *const ps = kind == aura_copy ? _ps_copy : kind == aura_ring_copy ? _ps_ring : _ps_solid;
-		D3D12_GRAPHICS_PIPELINE_STATE_DESC d = {};
+		d = {};
 		d.pRootSignature = _root;
 		d.VS = { static_cast<ID3DBlob *>(_vs)->GetBufferPointer(), static_cast<ID3DBlob *>(_vs)->GetBufferSize() };
 		d.PS = { static_cast<ID3DBlob *>(ps)->GetBufferPointer(), static_cast<ID3DBlob *>(ps)->GetBufferSize() };
@@ -2463,11 +2516,6 @@ float4 ps_solid(v2p i) : SV_Target
 			b.DestBlend = b.DestBlendAlpha = D3D12_BLEND_INV_SRC_ALPHA;
 			b.BlendOp = b.BlendOpAlpha = D3D12_BLEND_OP_ADD;
 		}
-		ID3D12PipelineState *pso = nullptr;
-		if (FAILED(_device->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&pso))))
-			pso = nullptr;
-		_pipelines[key] = pso;
-		return pso;
 	}
 
 	bool aura_ring::record(ID3D12GraphicsCommandList *list, const char_target &world, ID3D12DescriptorHeap *heap, D3D12_GPU_DESCRIPTOR_HANDLE t_srv,
