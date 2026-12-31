@@ -532,14 +532,18 @@ namespace hifi::motion
 						if (far_to > has)
 							far_to = has + (end - has) * (1.0f - std::exp(-(far_to - has) / (end - has)));
 					}
-					const float d = std::clamp(far_to, size(3.0f), size(-3.0f));
-					float a = -3.0f, c = 3.0f;
-					for (int k = 0; k < 18; ++k)
+					float a = -3.0f, c = 3.0f, at_a = size(a), at_c = size(c);
+					const float d = std::clamp(far_to, at_c, at_a);
+					for (int k = 0; k < 9; ++k)
 					{
-						const float m = (a + c) * 0.5f;
-						(size(m) > d ? a : c) = m;
+						const float m = (a + c) * 0.5f, at_m = size(m);
+						if (at_m > d)
+							a = m, at_a = at_m;
+						else
+							c = m, at_c = at_m;
 					}
-					const float more = (a + c) * 0.5f;
+					// (the last two thirds of a degree as a straight line)
+					const float more = at_a - at_c > 1e-7f ? a + (c - a) * std::clamp((at_a - d) / (at_a - at_c), 0.0f, 1.0f) : (a + c) * 0.5f;
 					for (int k = 0; k < l.knees; ++k)
 						r.set_local(l.knee[k], r.bent(l.knee[k], bend(k, more)));
 					const quat swing = arc(r.P[l.ankle] - hip, to);
