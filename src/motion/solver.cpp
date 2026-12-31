@@ -342,6 +342,7 @@ namespace hifi::motion
 				const bool stopping = !going && moving > 1e-3f;
 				const quat from_yaw = axis(kY, -s.yaw), to_yaw = axis(kY, in.yaw);
 				const float rootH = -root.y;
+				const float toe_down = r.b.toe_height * r.scale[r.b.legs[0].hip][0] + 0.012f * z; // (a toe no higher than this is down)
 
 				// how much longer the steps must be: the speed over how fast the animation's own foot goes back while down
 				if (in.stride >= 0.0f)
@@ -350,7 +351,7 @@ namespace hifi::motion
 				{
 					state::planted_foot &f = s.foot[i];
 					const float reach = dot(g[i].ankle0 - root, way);
-					const float lift = (root.y - want_toe[i].y - 0.03f * z) / (0.06f * z);
+					const float lift = (root.y - want_toe[i].y - toe_down) / (0.06f * z);
 					if (in.stride < 0.0f && f.has_reach && lift < 0.2f && moving > 0.95f && going && dt > 1e-6f)
 					{
 						const float back = (f.reach - reach) / dt, speed = len(vel);
@@ -365,7 +366,7 @@ namespace hifi::motion
 				{
 					state::planted_foot &f = s.foot[i];
 					goal &w = g[i];
-					w.lift = std::clamp((root.y - want_toe[i].y - 0.03f * z) / (0.06f * z), 0.0f, 1.0f) * legs;
+					w.lift = std::clamp((root.y - want_toe[i].y - toe_down) / (0.06f * z), 0.0f, 1.0f) * legs;
 					w.at = w.ankle0 + way * (dot(w.ankle0 - root, way) * s.stride * moving);
 					if (moving <= 1e-3f && in.swing <= 0.0f)
 						turned(w.ankle0 - root, from_yaw).to(f.home), f.has_home = true;
@@ -445,7 +446,7 @@ namespace hifi::motion
 					const float lean_of = std::acos(std::clamp(-n.y, 0.0f, 1.0f)) / kDeg;
 					// (a level spot among rocks is still rough ground: soon noticed, slowly forgotten)
 					const float rough = std::clamp(lean_of * 2.0f - 1.0f, 0.0f, 1.0f);
-					f.uneven = f.has_ground ? f.uneven + (rough - f.uneven) * (1.0f - std::exp(-dt * (rough > f.uneven ? 45.0f : 1.0f))) : rough;
+					f.uneven = f.has_ground ? f.uneven + (rough - f.uneven) * (1.0f - std::exp(-dt * (rough > f.uneven ? 45.0f : 0.5f))) : rough;
 					w.uneven = f.uneven;
 					up_at(1.2f, c, unused);
 					up_at(0.5f, m, unused);
@@ -525,7 +526,7 @@ namespace hifi::motion
 					// the foot flat on the ground, as far as the ankle goes from the game's own
 					const quat flat = slerp(quat(), arc(kUp, w.normal), 0.65f * (1.0f - w.lift)) * w.keep;
 					const quat local = unit(inverse(r.R[r.sk.parent[l.ankle]]) * flat);
-					const float off = angle_between(w.own, local), most = kAnkleFlat + (kAnkleUneven - kAnkleFlat) * w.uneven;
+					const float off = angle_between(w.own, local), most = kAnkleFlat + (kAnkleUneven - kAnkleFlat) * smooth(0, 0.85f, w.uneven);
 					quat q = off > most ? slerp(w.own, local, most / off) : local;
 					if (share < 1.0f)
 						q = slerp(w.own, q, share);
@@ -626,65 +627,88 @@ namespace hifi::motion
 				}
 				v3 before[kMaxBones]; // (where every joint is before any of this)
 				std::copy(r.P, r.P + r.n, before);
+				const auto clear = [&](v3 p, float radius) { // (out of the legs)
+					for (const capsule &l : legs)
+					{
+						const v3 way = l.b - l.a, q = l.a + way * std::clamp(dot(p - l.a, way) / std::max(1e-6f, dot(way, way)), 0.0f, 1.0f);
+						const float d = len(p - q), least = l.radius + radius;
+						if (d < least && d > 1e-5f)
+							p = q + (p - q) * (least / d);
+					}
+					return p;
+				};
+				// one bone's spring: which way it was (rest) and is to point
+				const auto swing = [&](uint32_t c, uint32_t j, v3 &from, v3 &to) {
+					const chain &k = r.b.chains[c];
+					const uint32_t b = k.bone[j], next = j + 1u < k.count ? k.bone[j + 1] : j + 1u == k.count && k.end != 0 ? k.end : 0;
+					const v3 at = r.P[b];
+					v3 goal = next != 0 ? r.P[next] : k.hang ? at + turned(v3(k.down), r.R[b]) * (k.tip * z) : at + unit(at - r.P[r.sk.parent[b]]) * (k.tip * z);
+					const float length = len(goal - at);
+					if (length < 1e-4f)
+						return false;
+					const v3 rest = goal - at;
+					// a tail's bone keeps half its own way, and half follows the one before: a whip, but one that settles
+					if (k.kind == part::tail && next != 0 && j + 1u < k.count)
+						goal = at + unit(mix(rest, before[next] - before[b], 0.7f)) * length;
+					state::tip &tip = s.tips[c][j];
+					v3 p(tip.p), v(tip.v);
+					if (first || len(p - goal) > 1.2f * z)
+						p = goal, v = v3();
+					const bool low = in.ground != nullptr && root.y - at.y < 0.6f * z + length;
+					for (int n = 0; n < t.n; ++n)
+					{
+						const v3 old = p;
+						v3 pulled = (goal - p) * k.stiff;
+						pulled.y += k.gravity * (k.kind == part::cloth ? 0.35f : 1.0f);
+						v = (v + pulled * t.h - push * (t.h * k.push)) * std::exp(-t.h * k.drag);
+						p = p + v * t.h;
+						for (int turn = 0; turn < 2; ++turn)
+						{
+							if (k.kind == part::cloth || (k.kind == part::tail && j > 3))
+								p = clear(p, k.radius * z);
+							float up;
+							v3 normal;
+							if (low && floor_at(in.ground, p, up, normal))
+								p.y = std::min(p.y, -up - k.radius * z);
+							p = at + unit(p - at) * length;
+						}
+						const quat q = arc(rest, p - at);
+						const float far = angle_between(q, quat()), most = k.limit_deg * kDeg;
+						if (far > most)
+							p = at + turned(rest, slerp(quat(), q, most / far));
+						const v3 gone = p - old;
+						if (len(gone) > k.fastest * z * t.h)
+							p = at + unit(old + unit(gone) * (k.fastest * z * t.h) - at) * length;
+						v = (p - old) * (1.0f / t.h);
+						const float speed = len(v);
+						if (speed > 5.0f)
+							v = v * (5.0f / speed);
+					}
+					p.to(tip.p), v.to(tip.v);
+					from = rest, to = p - at;
+					return !first;
+				};
+				// a skirt's flaps first, together: each shares its swing with those beside it
+				v3 from[12], to[12], apart[12];
+				bool swung[12] = {};
+				for (uint32_t c = 0; c < r.b.chain_count; ++c)
+					if (r.b.chains[c].share > 0.0f && swing(c, 0, from[c], to[c]))
+						swung[c] = true, apart[c] = unit(to[c]) - unit(from[c]);
 				for (uint32_t c = 0; c < r.b.chain_count; ++c)
 				{
 					const chain &k = r.b.chains[c];
-					for (uint32_t j = 0; j < k.count; ++j)
+					if (swung[c])
 					{
-						const uint32_t b = k.bone[j], next = j + 1u < k.count ? k.bone[j + 1] : j + 1u == k.count && k.end != 0 ? k.end : 0;
-						const v3 at = r.P[b];
-						v3 goal = next != 0 ? r.P[next] : k.hang ? at + turned(v3(k.down), r.R[b]) * (k.tip * z) : at + unit(at - r.P[r.sk.parent[b]]) * (k.tip * z);
-						const float length = len(goal - at);
-						if (length < 1e-4f)
-							continue;
-						const v3 rest = goal - at;
-						// a tail's bone keeps half its own way, and half follows the one before: a whip, but one that settles
-						if (k.kind == part::tail && next != 0 && j + 1u < k.count)
-							goal = at + unit(mix(rest, before[next] - before[b], 0.7f)) * length;
-						state::tip &tip = s.tips[c][j];
-						v3 p(tip.p), v(tip.v);
-						if (first || len(p - goal) > 1.2f * z)
-							p = goal, v = v3();
-						const bool low = in.ground != nullptr && root.y - at.y < 0.6f * z + length;
-						for (int n = 0; n < t.n; ++n)
-						{
-							const v3 old = p;
-							v3 pulled = (goal - p) * k.stiff;
-							pulled.y += k.gravity * (k.kind == part::cloth ? 0.35f : 1.0f);
-							v = (v + pulled * t.h - push * (t.h * k.push)) * std::exp(-t.h * k.drag);
-							p = p + v * t.h;
-							for (int turn = 0; turn < 2; ++turn)
-							{
-								if (k.kind == part::cloth || (k.kind == part::tail && j > 3))
-									for (const capsule &l : legs)
-									{
-										const v3 way = l.b - l.a, q = l.a + way * std::clamp(dot(p - l.a, way) / std::max(1e-6f, dot(way, way)), 0.0f, 1.0f);
-										const float d = len(p - q), least = l.radius + k.radius * z;
-										if (d < least && d > 1e-5f)
-											p = q + (p - q) * (least / d);
-									}
-								float up;
-								v3 normal;
-								if (low && floor_at(in.ground, p, up, normal))
-									p.y = std::min(p.y, -up - k.radius * z);
-								p = at + unit(p - at) * length;
-							}
-							const quat q = arc(rest, p - at);
-							const float far = angle_between(q, quat()), most = k.limit_deg * kDeg;
-							if (far > most)
-								p = at + turned(rest, slerp(quat(), q, most / far));
-							const v3 gone = p - old;
-							if (len(gone) > k.fastest * z * t.h)
-								p = at + unit(old + unit(gone) * (k.fastest * z * t.h) - at) * length;
-							v = (p - old) * (1.0f / t.h);
-							const float speed = len(v);
-							if (speed > 5.0f)
-								v = v * (5.0f / speed);
-						}
-						p.to(tip.p), v.to(tip.v);
-						if (!first)
-							r.turn(b, arc(rest, p - at));
+						const v3 at = r.P[k.bone[0]];
+						const float length = len(from[c]);
+						v3 way = unit(from[c]) + mix(apart[c], (apart[k.beside[0]] + apart[k.beside[1]]) * 0.5f, k.share);
+						for (int n = 0; n < 2; ++n)
+							way = clear(at + unit(way) * length, k.radius * z) - at;
+						r.turn(k.bone[0], arc(from[c], way));
 					}
+					for (uint32_t j = k.share > 0.0f ? 1 : 0; j < k.count; ++j)
+						if (swing(c, j, from[c], to[c]))
+							r.turn(k.bone[j], arc(from[c], to[c]));
 				}
 			}
 

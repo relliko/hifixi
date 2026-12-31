@@ -27,6 +27,8 @@ namespace hifi::motion
 		bool hang = false;
 		float down[3] = {};                 // (hang: that way, in the bone's own axes)
 		float tip = 0.0f, stiff = 0.0f, drag = 0.0f, gravity = 0.0f, radius = 0.0f, limit_deg = 0.0f, push = 0.0f;
+		uint8_t beside[2] = {};             // the chains of the flaps to its sides, and how much of its swing it shares
+		float share = 0.0f;                 // with them (the cloth between them is one piece)
 		float fastest = 1e6f;               // yalms a second against the body, whatever pushes it (a leg, the ground)
 	};
 
@@ -34,6 +36,7 @@ namespace hifi::motion
 	{
 		const char *name = "";
 		leg legs[2];                                     // attachment slots 9 and 8's
+		float toe_height = 0.0f;                         // the toe bones above the ground, standing
 		uint8_t chest = 0, neck = 0, head = 0;           // slots 7 and 3's, and the neck's child
 		float face[3] = {};                              // the way the head looks, in its own axes
 		chain chains[12];

@@ -70,15 +70,16 @@ namespace hifi::motion
 			int16_t toe[2]; // slots 9 and 8
 			uint8_t knees;
 			float knee_max_deg; // (the furthest any walk, run, stance or swing of the race's bends one)
+			float toe_height;
 		};
 		constexpr entry kBodies[] = {
-			{ "hume_m", 94, { 37, 31 }, 2, 73.0f },
-			{ "hume_f", 97, { 17, 11 }, 2, 81.0f },
-			{ "elvaan_m", 99, { 15, 9 }, 2, 61.0f },
-			{ "elvaan_f", 99, { 9, 15 }, 2, 68.0f },
-			{ "taru", 93, { 82, 77 }, 1, 109.0f },
-			{ "mithra", 108, { 9, 15 }, 2, 66.0f },
-			{ "galka", 107, { 17, 10 }, 2, 59.0f },
+			{ "hume_m", 94, { 37, 31 }, 2, 73.0f, 0.038f },
+			{ "hume_f", 97, { 17, 11 }, 2, 81.0f, 0.019f },
+			{ "elvaan_m", 99, { 15, 9 }, 2, 61.0f, 0.034f },
+			{ "elvaan_f", 99, { 9, 15 }, 2, 68.0f, 0.025f },
+			{ "taru", 93, { 82, 77 }, 1, 109.0f, 0.011f },
+			{ "mithra", 108, { 9, 15 }, 2, 66.0f, 0.018f },
+			{ "galka", 107, { 17, 10 }, 2, 59.0f, 0.045f },
 		};
 	}
 
@@ -108,6 +109,7 @@ namespace hifi::motion
 				return false;
 		}
 		out.name = e->name;
+		out.toe_height = e->toe_height;
 		out.chest = uint8_t(s.slot[7]);
 		out.neck = uint8_t(s.slot[3]);
 		for (uint32_t i = out.neck + 1u; i < s.bones && out.head == 0; ++i)
@@ -159,6 +161,35 @@ namespace hifi::motion
 			flaps(out, { 30, 31, 32, 35 });
 			break;
 		}
+		// A skirt of flaps all hanging from the waist (every race's but the Mithra's, whose few are as the demo's): each
+		// shares its swing with the nearest one on either side of it
+		if (which != 5)
+			for (uint32_t c = 0; c < out.chain_count; ++c)
+			{
+				chain &k = out.chains[c];
+				if (k.kind != part::cloth)
+					continue;
+				if (which == 4)
+					k.tip = 0.4f; // (their flaps are long for their legs)
+				// (wide flaps far apart open too far, and a Tarutaru's pouch hangs on one)
+				k.limit_deg = which == 4 ? 20.0f : which == 6 ? 28.0f : 36.0f;
+				const float *a = s.rest_t[k.bone[0]];
+				const float way = std::atan2(a[2], a[0]);
+				float near_by[2] = { 10.0f, 10.0f };
+				k.beside[0] = k.beside[1] = uint8_t(c);
+				k.share = 0.6f;
+				for (uint32_t n = 0; n < out.chain_count; ++n)
+				{
+					if (n == c || out.chains[n].kind != part::cloth)
+						continue;
+					const float *b = s.rest_t[out.chains[n].bone[0]];
+					float d = std::remainder(std::atan2(b[2], b[0]) - way, 6.2831853f);
+					const int to = d > 0 ? 1 : 0;
+					d = std::fabs(d);
+					if (d < near_by[to])
+						near_by[to] = d, k.beside[to] = uint8_t(n);
+				}
+			}
 		const float ahead[3] = { 1, 0, 0 }, down[3] = { 0, 1, 0 };
 		own_axes(s, out.head, ahead, out.face);
 		for (uint32_t c = 0; c < out.chain_count; ++c)
