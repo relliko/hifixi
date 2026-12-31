@@ -81,8 +81,8 @@ if /i "%~1"=="ground" (
   echo Built build\ground_test.exe
 )
 if /i "%~1"=="motionplay" (
-  cl /nologo /MP /std:c++20 /O2 /MT /EHsc /W4 /permissive- /utf-8 /DWIN32_LEAN_AND_MEAN /DNOMINMAX /DNDEBUG ^
-    tests\motion_play.cpp %MOTION% /Fo"build\test\motionplay\\" /Fe"build\motion_play.exe" /link /NOLOGO || exit /b 1
+  cl /nologo /MP /std:c++20 /O2 /MT /EHa /W4 /permissive- /utf-8 /DWIN32_LEAN_AND_MEAN /DNOMINMAX /DNDEBUG ^
+    tests\motion_play.cpp %MOTION% %GROUND% /Fo"build\test\motionplay\\" /Fe"build\motion_play.exe" /link /NOLOGO user32.lib || exit /b 1
   echo Built build\motion_play.exe
 )
 if /i "%~1"=="actorsdraw" (

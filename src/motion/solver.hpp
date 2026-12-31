@@ -72,6 +72,7 @@ namespace hifi::motion
 			int8_t stay; // -1: not stopping; else whether it stays where it is
 		} foot[2];
 		float feet_share, stride;
+		float ride, on_floor; // (the body off the game's height, on steps; how long the root has stood on the floor)
 		float way[3];
 		bool has_way;
 		// the loose parts

@@ -49,10 +49,24 @@ namespace scenes
 		}
 	};
 
+	// Real stairs, as Lower Jeuno's: 0.25 high, 0.5 deep, nine of them, up along x from 1 (down: the other way about), and
+	// a kerb across the way at 7. The game puts the root on each step at once
+	struct tall_stairs : mo::surface
+	{
+		float kerb = 0.0f;
+		bool at(const float p[3], float &y, float n[3]) const override
+		{
+			const float k = std::clamp(std::floor((p[0] - 1.0f) / 0.5f) + 1.0f, 0.0f, 9.0f);
+			y = -0.25f * k - (p[0] > 7.0f ? kerb : 0.0f);
+			n[0] = 0, n[1] = -1, n[2] = 0;
+			return std::fabs(y - p[1]) < 1.5f;
+		}
+	};
 	struct recording
 	{
 		uint32_t bones = 0, steps = 0, width = 0;
 		std::vector<float> f;
+		float lost[3] = {}; // (where move found no ground)
 		bool load(const std::string &path)
 		{
 			std::ifstream s(path, std::ios::binary);
@@ -62,6 +76,44 @@ namespace scenes
 			bones = h[0], steps = h[1], width = h[2];
 			f.resize(size_t(steps) * width);
 			return bool(s.read(reinterpret_cast<char *>(f.data()), std::streamsize(f.size() * 4)));
+		}
+		// The same walk somewhere else: turned by `yaw` about its start, which goes to `to`, and standing on that ground (at
+		// its height, or gliding there over `glide` seconds). False where there's no ground on the way
+		bool move(const mo::surface &g, const float to[3], float yaw, float glide)
+		{
+			const float c = std::cos(yaw), s = std::sin(yaw), from[3] = { f[1], f[2], f[3] };
+			float height = to[1], shown = 0;
+			for (uint32_t i = 0; i < steps; ++i)
+			{
+				float *v = &f[size_t(i) * width];
+				const auto turn = [&](float *p) { const float x = p[0], z = p[2]; p[0] = c * x + s * z, p[2] = c * z - s * x; };
+				float root[3] = { v[1] - from[0], 0, v[3] - from[2] }, n[3];
+				turn(root);
+				root[0] += to[0], root[1] = height, root[2] += to[2];
+				if (!g.at(root, height, n))
+				{
+					std::memcpy(lost, root, sizeof(lost));
+					return false;
+				}
+				shown = i == 0 || glide <= 0 ? height : shown + (height - shown) * (1 - std::exp(-1.0f / 120 / glide));
+				const float old[3] = { v[1], v[2], v[3] };
+				const auto place = [&](float *p) {
+					for (int k = 0; k < 3; ++k)
+						p[k] -= old[k];
+					turn(p);
+					p[0] += root[0], p[1] += shown, p[2] += root[2];
+				};
+				for (uint32_t b = 0; b < bones; ++b)
+				{
+					float *m = v + 17 + b * 12;
+					turn(m), turn(m + 3), turn(m + 6);
+					place(m + 9);
+				}
+				place(v + 12);
+				turn(v + 5);
+				v[1] = root[0], v[2] = shown, v[3] = root[2], v[4] += yaw;
+			}
+			return true;
 		}
 		const float *step(uint32_t i) const { return &f[size_t(i) * width]; }
 		const mo::bone *pose(uint32_t i) const { return reinterpret_cast<const mo::bone *>(step(i) + 17); }
@@ -191,6 +243,15 @@ namespace scenes
 		return p;
 	}
 
+	// The furthest the hips go up or down in a frame of 1/60 s (a scene at 120)
+	inline double hips_jump(const recording &r, const played *p)
+	{
+		double most = 0;
+		for (uint32_t i = 2; i < r.steps; ++i)
+			most = std::max<double>(most, std::fabs((p ? p->out[i][1] : r.pose(i)[1]).m[10] - (p ? p->out[i - 2][1] : r.pose(i - 2)[1]).m[10]));
+		return most;
+	}
+
 	// How fast the toes slide while the foot is planted and they're down (yalms a second), and the game's at the same
 	// moments; a foot landing, letting go or taking a small step is meant to move
 	constexpr double kSlideLeft = 0.08; // (yalms a second allowed beside two thirds of the game's: 1.3 mm a frame at 60)
@@ -209,7 +270,7 @@ namespace scenes
 			const mo::bone *a = pose(n - 1), *c = pose(n), *game = r.pose(p ? p->at[n] : uint32_t(n));
 			for (const mo::leg &l : b.legs)
 			{
-				float y, nn[3];
+				float y = 1e9f, nn[3];
 				g.at(&c[l.toe].m[9], y, nn);
 				if (p && (p->held[n] & p->held[n - 1] & (&l == &b.legs[0] ? 1 : 2)) && y - c[l.toe].m[10] < (b.toe_height + 0.032f * l.length / 0.834f) * scale)
 				{

@@ -19,6 +19,10 @@ namespace hifi::motion
 		constexpr float kAnkleFlat = 24.0f * kDeg, kAnkleUneven = 15.0f * kDeg, kHipSwing = 38.0f * kDeg;
 		constexpr float kGroundApart = 0.35f, kFeetFade = 0.2f;
 		constexpr float kStepEdge = 0.06f, kStepSlide = 0.15f; // (a foot across a stair's edge: moved along itself to one step)
+		// Steps: the game puts a character on each at once, a jump of 25 cm at Lower Jeuno's; the body goes up along them
+		// instead, over so much of the way to either side of each edge (a step's depth there: the edges' shares then add up
+		// to an even climb)
+		constexpr float kRideReach = 0.5f, kRideStep = 0.06f, kRideMost = 0.5f, kRideFloor = 0.004f, kRideAfter = 0.05f;
 		constexpr float kStepRate = 3.999f;         // (a small step to its new place: a quarter second, 31 of the demo's frames)
 		constexpr float kStrideMost = 0.5f;
 
@@ -210,6 +214,57 @@ namespace hifi::motion
 			up = -y;
 			normal = unit(v3(n));
 			return true;
+		}
+
+		// Where the body belongs against the root's own height: each stair edge near the root, ahead or behind along the way
+		// it goes, takes it half a step towards the other side at the edge itself and nothing at kRideReach, so what the
+		// root jumps there the body doesn't. Smooth ground gives nothing, whatever its slope
+		float ride_of(const input &in, const v3 &way)
+		{
+			const v3 root(in.root);
+			float sum = 0;
+			for (const float turn : { 1.0f, -1.0f })
+			{
+				float was = 0, y = 0;
+				v3 n, m;
+				if (!floor_at(in.ground, root, was, n))
+					return 0;
+				constexpr int kParts = 4;
+				for (int k = 1; k <= kParts; ++k)
+				{
+					const float a = kRideReach * float(k - 1) / kParts, b = kRideReach * float(k) / kParts;
+					const auto at = [&](float d, float &up, v3 &normal) {
+						v3 p = root + way * (d * turn);
+						p.y = -was;
+						return floor_at(in.ground, p, up, normal);
+					};
+					if (!at(b, y, m))
+						break; // (an edge with nothing past it)
+					// (what the ground's own slope makes of it, at the steeper end)
+					const auto steep = [](const v3 &v) { return std::sqrt(std::max(0.0f, 1.0f - v.y * v.y)) / std::max(0.5f, std::fabs(v.y)); };
+					const float slope = std::max(steep(n), steep(m)) * (b - a);
+					const float jump = y - was;
+					if (std::fabs(jump) > kRideMost)
+						break; // (a ledge or a wall: nothing it walks up)
+					if (std::fabs(jump) > slope + kRideStep)
+					{
+						float lo = a, hi = b, mid_y;
+						v3 unused;
+						for (int c = 0; c < 5; ++c)
+						{
+							const float mid = (lo + hi) * 0.5f;
+							if (at(mid, mid_y, unused) && std::fabs(mid_y - was) > std::fabs(jump) * 0.5f)
+								hi = mid;
+							else
+								lo = mid;
+						}
+						const float left = 1.0f - (lo + hi) * 0.5f / kRideReach;
+						sum += jump * left * left * 0.5f;
+					}
+					was = y, n = m;
+				}
+			}
+			return sum;
 		}
 
 		struct solve
@@ -799,7 +854,8 @@ namespace hifi::motion
 		for (uint32_t i = n - 1; i > 0; --i)
 			r.last[r.sk.parent[i]] = std::max(r.last[r.sk.parent[i]], r.last[i]);
 
-		if (!s.started || in.dt > kLongGap || std::hypot(in.root[0] - s.root[0], in.root[1] - s.root[1], in.root[2] - s.root[2]) > kJump)
+		const bool begun = !s.started || in.dt > kLongGap || std::hypot(in.root[0] - s.root[0], in.root[1] - s.root[1], in.root[2] - s.root[2]) > kJump;
+		if (begun)
 		{
 			s = state();
 			s.started = true;
@@ -811,9 +867,37 @@ namespace hifi::motion
 			for (state::planted_foot &f : s.foot)
 				f.stay = -1;
 		}
+		const float root_was = s.root[1];
 		std::memcpy(s.root, in.root, sizeof(s.root));
 
-		solve w(s, in, o, r, in.b->legs[0].length * r.scale[in.b->legs[0].hip][0] / kMithraLeg);
+		const float z = in.b->legs[0].length * r.scale[in.b->legs[0].hip][0] / kMithraLeg;
+		input lifted = in;
+		{
+			const float speed = std::hypot(in.velocity[0], in.velocity[2]), dt = float(in.dt);
+			if (speed > 0.05f)
+				v3(in.velocity[0] / speed, 0, in.velocity[2] / speed).to(s.way), s.has_way = true;
+			float floor_y = 0, to = 0;
+			v3 normal;
+			const bool on = o.feet && in.feet && in.ground != nullptr && floor_at(in.ground, v3(in.root), floor_y, normal) && std::fabs(floor_y + in.root[1]) < kRideFloor;
+			s.on_floor = on ? s.on_floor + dt : 0.0f;
+			if (on && (begun || s.on_floor > kRideAfter))
+				to = ride_of(in, s.has_way ? v3(s.way) : turned(v3(1, 0, 0), axis(kY, in.yaw)));
+			// (the body goes to its new height no faster than up a slope of 45 degrees, however the root jumps or the way
+			// turns; off the floor, on a lift or in the air, it goes with the root)
+			if (on && !begun)
+			{
+				const float body = s.ride + (in.root[1] - root_was), most = (speed * 1.1f + 0.6f) * dt;
+				to = std::fabs(body - to) < kRideMost ? body + std::clamp(to - body, -most, most) : to;
+			}
+			else if (!begun)
+				to = s.ride + (to - s.ride) * (1.0f - std::exp(-dt * 12.0f));
+			s.ride = to;
+			lifted.root[1] -= s.ride;
+			for (uint32_t i = 0; i < n; ++i)
+				r.P[i].y -= s.ride;
+		}
+
+		solve w(s, lifted, o, r, z);
 		w.ease_turn();
 		w.keep_feet();
 		w.lean();

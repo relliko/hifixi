@@ -488,6 +488,65 @@ namespace
 		}
 	}
 
+	// The game puts a character on each stair step at once; the body rides up along them instead, the feet on the steps
+	void test_steps()
+	{
+		for (const want_body &w : kBodies)
+		{
+			mo::skeleton sk;
+			mo::body b;
+			if (!load_body(w.name, sk, b))
+				continue;
+			for (const char *scene : { "stairs", "run" })
+			{
+				recording r, slow;
+				const tall_stairs steps;
+				const float to[3] = { 0, 0, 0 };
+				if (!r.load(kRecordings + "in_" + w.name + "_" + scene + ".bin") || !r.move(steps, to, 0, 0))
+				{
+					check(false, std::string(w.name) + " " + scene + ": its walk up real steps");
+					continue;
+				}
+				how h;
+				h.measured = true;
+				const played p = play(r, sk, b, &steps, h);
+				const measures m = measure(r, &p, sk, b, steps);
+				const double jump = hips_jump(r, &p), game = hips_jump(r, nullptr);
+				// (the same walk had the stairs been a ramp: its slope and the animation's own bounce)
+				double ramp = 0;
+				for (uint32_t i = 2; i < r.steps; ++i)
+				{
+					const auto hips = [&](uint32_t k) { return r.pose(k)[1].m[10] - r.step(k)[2] - 0.25f * std::clamp((r.step(k)[1] - 0.75f) / 0.5f, 0.0f, 9.0f); };
+					ramp = std::max<double>(ramp, std::fabs(hips(i) - hips(i - 2)));
+				}
+				check(p.left_alone == 0 && game > 0.2 && jump < ramp + 0.02, std::string(w.name) + " " + scene + ", steps of 25 cm: the hips go up " + num(jump * 100, 1) + " cm in a frame at most, up a ramp " + num(ramp * 100, 1) + ", the game's " + num(game * 100, 1));
+				check(m.slide <= m.game_slide * 0.667 + kSlideLeft && m.ankle < 24.5 && m.knee_off < 0.5 && m.bone < 0.0003 && m.knee_max < b.legs[0].most[0] * 57.29578 + 0.5, "  feet slide " + num(m.slide, 2) + ", the game's " + num(m.game_slide, 2) + "; ankles " + num(m.ankle, 1) + "; knees to " + num(m.knee_max, 1));
+			}
+			// standing still on a step, wherever on it: the body stays put
+			recording r;
+			const tall_stairs steps;
+			if (!r.load(kRecordings + "in_" + w.name + "_look.bin"))
+				continue;
+			double off = 0, moves = 0;
+			for (const float x : { 1.0f, 1.12f, 1.25f, 1.4f, 3.05f, 5.3f })
+			{
+				recording q = r;
+				const float to[3] = { x, 0, 0 };
+				if (!q.move(steps, to, 0.4f, 0))
+					continue;
+				how h;
+				h.o.head = false;
+				const played p = play(q, sk, b, &steps, h);
+				for (uint32_t i = 240; i < q.steps; ++i)
+				{
+					off = std::max<double>(off, std::fabs(p.out[i][1].m[10] - q.pose(i)[1].m[10]));
+					moves = std::max<double>(moves, std::fabs(p.out[i][1].m[10] - p.out[i - 2][1].m[10] - q.pose(i)[1].m[10] + q.pose(i - 2)[1].m[10]));
+				}
+			}
+			check(off < 0.3 && moves < 0.003, std::string(w.name) + ": standing on steps, the hips at most " + num(off * 100, 1) + " cm from the game's and still (" + num(moves * 1000, 1) + " mm a frame)");
+		}
+	}
+
 	void test_robust()
 	{
 		mo::skeleton sk;
@@ -626,6 +685,7 @@ int main()
 	test_head_and_loose();
 	test_shaking();
 	test_stops();
+	test_steps();
 	test_robust();
 	test_time();
 	std::printf("%d passed, %d failed\n", passes, failures);
