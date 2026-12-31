@@ -34,6 +34,9 @@ namespace hifi::game::motionfeed
 	// One model's first skeleton: its bones corrected in place (true), or left as they are, bit for bit. node: the
 	// skeleton instance, sk2: the skeleton's resource, matrix: what the model was posed with (addresses in the game)
 	bool apply(uintptr_t actor, uintptr_t node, uintptr_t sk2, uintptr_t matrix, chars::bone *bones, uint32_t count, uint32_t seq);
+	// How far this frame's correction took the actor's main hand (attachment slot 0x7F): from the game's place to the drawn
+	// one, rows 0-3, x y z each, on row vectors in the world. False when the actor isn't corrected in this frame
+	bool hand_move(uintptr_t actor, float rows[12]);
 	std::string status();
 	// All of it let go, the ground's thread ended (the plugin's unload)
 	void stop();

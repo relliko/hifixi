@@ -1,7 +1,7 @@
 # Character motion: design
 
 Status: approved by Alex 2026-12-30. The solver, the ground and the wiring into the character path are built and tested
-offline (branch dev-motion); installed, and working in the game (Alex, 2026-12-31); the weapon trail is not done. The look was approved in the browser demo
+offline (branch dev-motion); installed, and working in the game (Alex, 2026-12-31); the weapon trail is built and tested offline, not seen in the game. The look was approved in the browser demo
 (`research/motion-demo/index.html`), which is the reference for how everything below should feel.
 Alex took swing retiming out the same day; it is under "Possible later".
 
@@ -53,7 +53,9 @@ the feet in the game's own bones could drop or double footsteps.
 
 **A weapon trail doesn't follow the blade.** It is a recorded path (manual, type 0x54). The timing stays the game's,
 but the blade moves with the corrected body: a little from the chest and the lean, more where the hips lower on a slope.
-HiFi XI draws the trail itself (`record_trail`, `src/game/fxdraw.cpp`), so it is moved by as much as the hand was.
+HiFi XI draws the trail itself (`record_trail`, `src/game/fxdraw.cpp`), so it is moved by as much as the hand was: each
+sample of the trail once, by the hand's move in the frame the sample was new. The game shortens every sample's blade in
+place each frame (`01C260`), so new ones are told by how far the ring's head went on, not by where they are.
 
 ## Approaches
 

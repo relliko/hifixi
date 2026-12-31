@@ -547,6 +547,53 @@ namespace hifi::game::motionfeed
 		return did;
 	}
 
+	bool hand_move(uintptr_t actor, float rows[12])
+	{
+		if (!g.on)
+			return false;
+		for (const one &o : g.known)
+		{
+			if (o.actor != actor || o.seq != g.seq || !o.held || o.strength <= 0.0f || o.k == nullptr || !o.k->solved)
+				continue;
+			const frame_of *sk = nullptr;
+			for (const auto &f : g.skeletons)
+				if (f->id == o.skeleton)
+					sk = f.get();
+			const int16_t hand = sk != nullptr && sk->body ? sk->sk.slot[0x7F] : int16_t(0);
+			if (hand <= 0 || uint32_t(hand) >= sk->sk.bones)
+				return false;
+			// (the game's hand undone, then the drawn one; doubles: a zone's places are hundreds of yalms from its middle)
+			const float *const a = o.k->raw[hand].m, *const to = o.k->out[hand].m;
+			double b[12], inverse[9];
+			for (int c = 0; c < 12; ++c)
+				b[c] = double(a[c]) + (double(to[c]) - double(a[c])) * double(std::min(o.strength, 1.0f));
+			const double det = double(a[0]) * (double(a[4]) * a[8] - double(a[5]) * a[7]) - double(a[1]) * (double(a[3]) * a[8] - double(a[5]) * a[6]) + double(a[2]) * (double(a[3]) * a[7] - double(a[4]) * a[6]);
+			if (!(std::fabs(det) > 1e-9)) // (shrunk to nothing)
+				return false;
+			for (int r = 0; r < 3; ++r)
+				for (int c = 0; c < 3; ++c)
+				{
+					const int i = (c + 1) % 3, j = (c + 2) % 3, k = (r + 1) % 3, l = (r + 2) % 3;
+					inverse[r * 3 + c] = (double(a[i * 3 + k]) * a[j * 3 + l] - double(a[i * 3 + l]) * a[j * 3 + k]) / det;
+				}
+			double m[12];
+			for (int c = 0; c < 3; ++c)
+			{
+				for (int r = 0; r < 3; ++r)
+					m[r * 3 + c] = inverse[r * 3] * b[c] + inverse[r * 3 + 1] * b[3 + c] + inverse[r * 3 + 2] * b[6 + c];
+				m[9 + c] = b[9 + c] - (a[9] * m[c] + a[10] * m[3 + c] + a[11] * m[6 + c]);
+			}
+			for (int c = 0; c < 12; ++c)
+			{
+				if (!std::isfinite(m[c]))
+					return false;
+				rows[c] = float(m[c]);
+			}
+			return true;
+		}
+		return false;
+	}
+
 	std::string status()
 	{
 		if (!g.on)

@@ -1,6 +1,6 @@
 @echo off
 rem Builds chosen offline tests only, after "build.cmd quick" (which builds the engine they link): the names of build.cmd's
-rem test blocks to build, any of shaderwarm cloth grass zoneinject charinject modelactor charsdata charmodel zoneview surroundings actorsdraw motion motionplay ground motionfeed engine (the render engine they link). "build.cmd" builds them all; this is for iterating on one.
+rem test blocks to build, any of shaderwarm cloth grass zoneinject charinject modelactor charsdata charmodel zoneview surroundings actorsdraw motion motionplay ground motionfeed fx engine (the render engine they link). "build.cmd" builds them all; this is for iterating on one.
 setlocal
 cd /d "%~dp0.."
 set "VSDIR="
@@ -54,6 +54,13 @@ if /i "%~1"=="charinject" (
     tests\charinject_test.cpp src\chars\chardraw.cpp src\chars\charinject.cpp src\chars\cache.cpp src\chars\charframe.cpp src\chars\os2.cpp src\chars\tex.cpp %PACK_CHARS% build\engine\worldfx_engine.lib ^
     /Fo"build\test\charinject\\" /Fe"build\charinject_test.exe" /link /NOLOGO user32.lib d3d12.lib dxgi.lib || exit /b 1
   echo Built build\charinject_test.exe
+)
+if /i "%~1"=="fx" (
+  if not exist build\test\fx mkdir build\test\fx
+  cl /nologo /MP /std:c++20 /O2 /MT /EHa /W4 /permissive- /utf-8 /DWIN32_LEAN_AND_MEAN /DNOMINMAX /DNDEBUG ^
+    tests\fx_test.cpp src\game\fxdraw.cpp src\fx\fxframe.cpp src\fx\fxgeo.cpp src\fx\fxtextures.cpp src\chars\tex.cpp src\bake\dat.cpp src\bake\dat_core.cpp src\game\game.cpp ^
+    src\game\gamewater.cpp src\zone\zone_gpu.cpp src\bake\zonemesh.cpp /Fo"build\test\fx\\" /Fe"build\fx_test.exe" /link /NOLOGO /DYNAMICBASE:NO user32.lib d3d12.lib dxgi.lib || exit /b 1
+  echo Built build\fx_test.exe
 )
 if /i "%~1"=="modelactor" (
   cl /nologo /MP /std:c++20 /O2 /MT /EHa /W4 /permissive- /utf-8 /DWIN32_LEAN_AND_MEAN /DNOMINMAX /DNDEBUG ^

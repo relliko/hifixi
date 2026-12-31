@@ -29,6 +29,7 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -557,6 +558,222 @@ int main()
 			}
 			else
 				check(false, name + ": the D3A, the trail and e1 recorded (" + std::to_string(f2 != nullptr ? f2->element_count : 0) + ")");
+		}
+
+		// The weapon trails moved with the corrected hand: samples put in by the game's own code (01B990), shortened where
+		// they are by its fade (01C260: both ends toward each other, every frame), their owner in the entity table
+		check(s.entities == base + 0x480AF0, name + ": the entity table +480AF0");
+		if (s.entities != 0)
+		{
+			struct fighter
+			{
+				uintptr_t trail = 0, entity = 0, actor = 0;
+				uint32_t index = 0;
+				int serial = 0;           // samples put in so far
+				float time = 0.0f;
+				std::vector<int> frame_of; // (of each sample: the frame it was new in)
+			};
+			static std::vector<std::pair<uintptr_t, std::vector<float>>> moves; // (what the hand stand-in answers)
+			moves.clear();
+			const auto hand = [](uintptr_t actor, float rows[12]) {
+				for (const auto &m : moves)
+					if (m.first == actor)
+					{
+						std::memcpy(rows, m.second.data(), 48);
+						return true;
+					}
+				return false;
+			};
+			const auto down = [](float x, float y) { return std::vector<float>{ 1, 0, 0, 0, 1, 0, 0, 0, 1, x, y, 0 }; };
+			const uint32_t kept_entities[2] = { get<uint32_t>(s.entities + 4 * 0x401), get<uint32_t>(s.entities + 4 * 0x402) };
+			const auto fighter_of = [&](uint32_t index) {
+				fighter w;
+				w.index = index;
+				w.trail = take(0x1550), w.entity = take(0x130), w.actor = take(0x10);
+				put<uint32_t>(w.trail + 0x38, index);
+				put<uint32_t>(w.trail + 0x3C, 0x01000000u + index);
+				put<uint32_t>(w.entity + 0x78, 0x01000000u + index);
+				put<uint32_t>(w.entity + 0x120, 1u << 9);
+				put<uint32_t>(w.entity + 0xA0, uint32_t(w.actor));
+				put<uint32_t>(s.entities + 4 * index, uint32_t(w.entity));
+				return w;
+			};
+			int frames = 0;
+			using append_fn = void(__fastcall *)(uintptr_t trail, uintptr_t edx, const float *tip, const float *base, const float *a, const float *b);
+			const append_fn append = reinterpret_cast<append_fn>(base + 0x01B990);
+			// A frame of the trail's own: all of it shortened, then n new samples
+			const auto swing = [&](fighter &w, int n, int keep = 80) {
+				const int32_t head = get<int32_t>(w.trail + 0x14A8), have = get<int32_t>(w.trail + 0x14AC);
+				for (int k = 0; k < have; ++k)
+				{
+					const uintptr_t i = uintptr_t((head - 1 - k + 160) % 80) * 16;
+					put<float>(w.trail + 0x44 + i, get<float>(w.trail + 0x44 + i) - 0.01f);
+					put<float>(w.trail + 0x544 + i, get<float>(w.trail + 0x544 + i) + 0.01f);
+				}
+				for (int k = 0; k < n; ++k, ++w.serial)
+				{
+					const float tip[4] = { 0.1f * float(w.serial), 2.0f, 3.0f, 1.0f }, bse[4] = { 0.1f * float(w.serial), 1.0f, 3.5f, 1.0f }, c[4] = { 200, 100, 50, 128 };
+					append(w.trail, 0, tip, bse, c, c);
+					w.frame_of.push_back(frames);
+				}
+				put<int32_t>(w.trail + 0x14AC, std::min(keep, get<int32_t>(w.trail + 0x14AC)));
+				w.time += 1.0f;
+				put<float>(w.trail + 0x14B8, w.time);
+				put<int32_t>(w.trail + 0x14A0, get<int32_t>(w.trail + 0x14A0) + (n + 3) / 4);
+			};
+			// The trails flushed; the frame, one element each
+			const uintptr_t list3 = take(16), nodes3 = take(32 * 2);
+			const auto draw_trails = [&](const std::vector<const fighter *> &who) {
+				for (size_t i = 0; i < who.size(); ++i)
+				{
+					put<uint32_t>(nodes3 + 32 * i + 4, i + 1 < who.size() ? uint32_t(nodes3 + 32 * (i + 1)) : 0);
+					put<uint32_t>(nodes3 + 32 * i + 8, uint32_t(s.trail_cb));
+					put<uint32_t>(nodes3 + 32 * i + 0xC, uint32_t(who[i]->trail));
+				}
+				put<uint32_t>(list3 + 4, uint32_t(nodes3));
+				put<uint32_t>(list3 + 8, 0);
+				frames++;
+				reinterpret_cast<flush_fn>(s.code)(list3, 0);
+				const fx::frame *f = fx::published(g_last_seq);
+				return f != nullptr && f->element_count == who.size() ? f : nullptr;
+			};
+			// The drawn trail against the samples in memory, the k-th newest's ends moved by want(k). mode 0's one strip
+			const auto matches = [&](const fx::frame *f, size_t element_, const fighter &w, const std::function<std::vector<float>(int)> &want, float within) {
+				if (f == nullptr || f->elements[element_].cls != fx::class_trail)
+					return false;
+				const fx::draw &d = f->draws[f->elements[element_].first_draw];
+				const int32_t head = get<int32_t>(w.trail + 0x14A8), have = get<int32_t>(w.trail + 0x14AC);
+				if (d.count != uint32_t(2 * have - 2) * 3)
+					return false;
+				for (int k = 0; k < have; ++k)
+				{
+					const std::vector<float> m = want(k);
+					for (int e = 0; e < 2; ++e)
+					{
+						const int at_ = 2 * k + e, last = 2 * have - 3;
+						const fx::vertex &v = f->vertices[d.first + uint32_t(at_ <= last ? 3 * at_ : 3 * last + at_ - last)];
+						float p[3];
+						std::memcpy(p, reinterpret_cast<const void *>(w.trail + (e == 0 ? 0x40 : 0x540) + 16 * uintptr_t((head - 1 - k + 160) % 80)), 12);
+						if (m.empty())
+						{
+							if (std::memcmp(p, v.pos, 12) != 0)
+								return false;
+							continue;
+						}
+						for (int c = 0; c < 3; ++c)
+							if (!(std::fabs(p[0] * m[c] + p[1] * m[3 + c] + p[2] * m[6 + c] + m[9 + c] - v.pos[c]) <= within))
+								return false;
+					}
+				}
+				return true;
+			};
+			const auto as_it_is = [](int) { return std::vector<float>(); };
+
+			fighter one = fighter_of(0x401);
+			swing(one, 5);
+			fd::set_hand_move(nullptr);
+			const bool none = matches(draw_trails({ &one }), 0, one, as_it_is, 0);
+			fd::set_hand_move(hand);
+			check(none && matches(draw_trails({ &one }), 0, one, as_it_is, 0), name + ": a trail whose fighter isn't corrected: bit for bit the game's");
+
+			// its hand 20 cm lower, then 30
+			fighter a = fighter_of(0x401);
+			swing(a, 5);
+			moves = { { a.actor, down(0, 0.2f) } };
+			check(matches(draw_trails({ &a }), 0, a, [&](int) { return down(0, 0.2f); }, 1e-5f), name + ": the hand 20 cm lower: the trail 20 cm lower");
+			swing(a, 4);
+			moves = { { a.actor, down(0, 0.3f) } };
+			const auto by_age = [&](int k) { return down(0, k < 4 ? 0.3f : 0.2f); };
+			check(matches(draw_trails({ &a }), 0, a, by_age, 1e-5f), name + ": then 30 cm: the new samples 30 cm, those from before still 20");
+			swing(a, 0);
+			moves = { { a.actor, down(0, 0.9f) } };
+			check(matches(draw_trails({ &a }), 0, a, by_age, 1e-5f), name + ": no new sample: none of them moved on");
+
+			// the ring round more than twice, the hand elsewhere every frame, some samples gone at the old end
+			bool round = true;
+			fighter r = fighter_of(0x401);
+			std::vector<float> at_frame;
+			frames = 0;
+			for (int i = 0; i < 50; ++i)
+			{
+				swing(r, i % 3 == 2 ? 8 : 4, i < 30 ? 80 : 37);
+				at_frame.push_back(0.01f * float(i * i % 23));
+				moves = { { r.actor, down(at_frame.back(), 0) } };
+				round = matches(draw_trails({ &r }), 0, r, [&](int k) { return down(at_frame[size_t(r.frame_of[r.frame_of.size() - 1 - size_t(k)])], 0); }, 1e-5f) && round;
+			}
+			check(round && r.serial > 200, name + ": " + std::to_string(r.serial) + " samples round the ring of 80: each with the move it had when new");
+
+			// the same object used again for another swing, its head already past where the last one's was
+			fighter b = fighter_of(0x401);
+			swing(b, 5);
+			moves = { { b.actor, down(0, 0.2f) } };
+			draw_trails({ &b });
+			for (const uintptr_t o : { 0x14A0u, 0x14A8u, 0x14ACu, 0x14B8u })
+				put<uint32_t>(b.trail + o, 0);
+			b.time = -0.5f;
+			swing(b, 9);
+			moves = { { b.actor, down(0, 0.7f) } };
+			check(matches(draw_trails({ &b }), 0, b, [&](int) { return down(0, 0.7f); }, 1e-5f), name + ": the object used again for another swing: nothing of the last one's");
+
+			// two at once
+			fighter p = fighter_of(0x401), q = fighter_of(0x402);
+			swing(p, 5), swing(q, 9);
+			moves = { { p.actor, down(0.1f, 0) }, { q.actor, down(0, 0.4f) } };
+			draw_trails({ &p, &q });
+			swing(p, 4), swing(q, 4);
+			moves = { { p.actor, down(0.2f, 0) }, { q.actor, down(0, 0.5f) } };
+			const fx::frame *both = draw_trails({ &p, &q });
+			check(matches(both, 0, p, [&](int k) { return down(k < 4 ? 0.2f : 0.1f, 0); }, 1e-5f) && matches(both, 1, q, [&](int k) { return down(0, k < 4 ? 0.5f : 0.4f); }, 1e-5f),
+				name + ": two fighters at once: each trail with its own hand");
+
+			// a hand that has turned, and the two strips from the middle line
+			fighter t = fighter_of(0x401);
+			swing(t, 5);
+			const std::vector<float> turned = { 0, 1, 0, -1, 0, 0, 0, 0, 1, 0.5f, 0.25f, -1 };
+			moves = { { t.actor, turned } };
+			check(matches(draw_trails({ &t }), 0, t, [&](int) { return turned; }, 1e-5f), name + ": a hand that has turned turns the blade's ends with it");
+			put<uint32_t>(t.trail + 0x151C, 1);
+			if (const fx::frame *tf = draw_trails({ &t }); tf != nullptr)
+			{
+				const fx::draw &d = tf->draws[tf->elements[0].first_draw];
+				const fx::vertex &mid = tf->vertices[d.first], &tip = tf->vertices[d.first + 1], &foot = tf->vertices[d.first + d.count / 2 + 1];
+				bool half = d.count == 2 * 8 * 3 && tip.pos[0] != mid.pos[0];
+				for (int c = 0; c < 3; ++c)
+					half = half && std::fabs((tip.pos[c] + foot.pos[c]) * 0.5f - mid.pos[c]) < 1e-5f;
+				check(half && std::fabs(tip.pos[2] - 2.0f) < 1e-5f, name + ": two strips: the middle line between the moved ends");
+			}
+			else
+				check(false, name + ": two strips recorded");
+
+			// owners that aren't there: the trail the game's, and still drawn by HiFi XI
+			const uint64_t faulted = fd::get_counts().faulted;
+			const auto alone = [&](const char *what, const std::function<void(fighter &)> &spoil) {
+				fighter w = fighter_of(0x401);
+				swing(w, 5);
+				moves = { { w.actor, down(0, 0.2f) }, { 0, down(0, 0.2f) } };
+				spoil(w);
+				check(matches(draw_trails({ &w }), 0, w, as_it_is, 0) && fd::get_counts().faulted == faulted, name + ": " + what + ": the trail as the game has it");
+			};
+			alone("no entity at the owner's index", [&](fighter &) { put<uint32_t>(s.entities + 4 * 0x401, 0); });
+			alone("another entity there", [&](fighter &w) { put<uint32_t>(w.entity + 0x78, 0x0100BEEF); });
+			alone("its entity not in use", [&](fighter &w) { put<uint32_t>(w.entity + 0x120, 0); });
+			alone("its entity without an actor", [&](fighter &w) { put<uint32_t>(w.entity + 0xA0, 0); });
+			alone("an index past the table", [&](fighter &w) { put<uint32_t>(w.trail + 0x38, 0x7FFFFFF0); });
+			void *const nowhere = VirtualAlloc(nullptr, 0x1000, MEM_RESERVE, PAGE_NOACCESS);
+			alone("an entity that can't be read", [&](fighter &) { put<uint32_t>(s.entities + 4 * 0x401, uint32_t(address(nowhere))); });
+			VirtualFree(nowhere, 0, MEM_RELEASE);
+			// gone in the middle of a swing: what was moved stays where it was drawn
+			fighter g_ = fighter_of(0x401);
+			swing(g_, 5);
+			moves = { { g_.actor, down(0, 0.2f) } };
+			draw_trails({ &g_ });
+			put<uint32_t>(s.entities + 4 * 0x401, 0);
+			swing(g_, 4);
+			check(matches(draw_trails({ &g_ }), 0, g_, [&](int k) { return down(0, k < 4 ? 0.0f : 0.2f); }, 1e-5f), name + ": its owner gone mid-swing: the older samples stay, the new ones the game's");
+
+			fd::set_hand_move(nullptr);
+			put<uint32_t>(s.entities + 4 * 0x401, kept_entities[0]);
+			put<uint32_t>(s.entities + 4 * 0x402, kept_entities[1]);
 		}
 
 		// A ring element (0565A0): 4 segments, 2 rings of radius 1 and 2; TEXTUREFACTOR its own colour

@@ -61,6 +61,7 @@
 #include "../bake/runner.hpp"
 #include "../game/drawcull.hpp"
 #include "../game/feed.hpp"
+#include "../game/fxdraw.hpp"
 #include "../game/gamedraw.hpp"
 #include "../game/glows.hpp"
 #include "../game/hifps/exp.hpp"
@@ -778,6 +779,7 @@ class hifixi final : public IPlugin
 			if (const uint32_t me = g_core->GetMemoryManager()->GetParty()->GetMemberTargetIndex(0); me != 0)
 				actor = g_core->GetMemoryManager()->GetEntity()->GetActorPointer(me);
 		hifi::game::motionfeed::set_player(actor);
+		hifi::game::fxdraw::set_hand_move(hifi::game::motionfeed::hand_move); // (the weapon trails follow the corrected hand)
 		hifi::game::motionfeed::set_on(hifi::game::charmodel::in() && hifi::game::option_on("chars", "motion", hifi::chars::options::kMotionByDefault));
 	}
 
@@ -1199,6 +1201,7 @@ public:
 		hifi::game::charmodel::set_native(false);
 		if (!hifi::game::charmodel::stop(why))
 			ashita_log(1, ("the model draw's stub not taken out: " + why).c_str());
+		hifi::game::fxdraw::set_hand_move(nullptr);
 		hifi::game::motionfeed::stop(); // (its thread, which reads the zones' ground, ended)
 		hifi::chars::clear_frames();
 		hifi::chars::cache::stop();

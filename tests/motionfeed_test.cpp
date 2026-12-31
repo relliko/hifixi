@@ -944,6 +944,63 @@ namespace
 		}
 		eye[0] = 0, eye[1] = -2, eye[2] = 0;
 	}
+
+	// The hand's move, for the weapon trails: the game's hand moved by it is the drawn hand
+	void test_hand()
+	{
+		bool all = true;
+		for (const auto &b : kBodies)
+		{
+			body_data d;
+			d.load(sk2(b.rel));
+			all = all && d.sk.slot[0x7F] > 0 && uint32_t(d.sk.slot[0x7F]) < d.bones;
+		}
+		check(all, "every body has a main hand (slot 0x7F)");
+		const slope hill;
+		const uint32_t hand = uint32_t(mithra.sk.slot[0x7F]);
+		float rows[12];
+		// (a blade's end 80 cm from the hand along each of its axes too)
+		const auto off = [&](const actor &a) {
+			double most = 0;
+			for (int axis = -1; axis < 3; ++axis)
+			{
+				float p[3], want[3];
+				for (int c = 0; c < 3; ++c)
+				{
+					p[c] = a.pose[hand].m[9 + c] + (axis < 0 ? 0 : 0.8f * a.pose[hand].m[axis * 3 + c]);
+					want[c] = a.out[hand].m[9 + c] + (axis < 0 ? 0 : 0.8f * a.out[hand].m[axis * 3 + c]);
+				}
+				for (int c = 0; c < 3; ++c)
+					most = std::max<double>(most, std::fabs(p[0] * rows[c] + p[1] * rows[3 + c] + p[2] * rows[6 + c] + rows[9 + c] - want[c]));
+			}
+			return most;
+		};
+		actor a, o;
+		const uintptr_t me = uintptr_t(a.a.data());
+		mf::set_on(false);
+		check(!mf::hand_move(me, rows), "the hand: off: no move");
+		afresh(&hill);
+		stand(a, 1);
+		const bool did = mf::hand_move(me, rows);
+		const double moved = apart(a.out[hand], a.pose[hand]);
+		check(did && moved > 0.002 && off(a) < 1e-4, "the hand (moved " + num(moved * 100, 1) + " cm): the game's hand and blade moved by it are the drawn ones (" + num(off(a) * 1000, 3) + " mm off)");
+		// far off, half corrected: as much as is drawn
+		afresh(&hill);
+		const float away[3] = { 30, 0, 0 };
+		stand(a, 1, 0, away);
+		check(mf::hand_move(me, rows) && off(a) < 1e-4 && apart(a.out[hand], a.pose[hand]) > 0.0005, "  30 yalms off, partly corrected: by as much as it's drawn (" + num(off(a) * 1000, 3) + " mm off)");
+		check(!mf::hand_move(uintptr_t(o.a.data()), rows) && !mf::hand_move(0, rows), "  someone unknown: no move");
+		frame();
+		check(!mf::hand_move(me, rows), "  not drawn in this frame: no move");
+		// a hand shrunk to nothing can't say where its blade is
+		afresh(&hill);
+		stand(a, 0.5);
+		frame();
+		a.at(standing, 62);
+		std::memset(a.pose[hand].m, 0, 9 * sizeof(float));
+		a.draw();
+		check(!mf::hand_move(me, rows), "  a hand shrunk to nothing: no move");
+	}
 }
 
 int main()
@@ -977,6 +1034,7 @@ int main()
 	test_seen_running();
 	test_others_stop();
 	test_states();
+	test_hand();
 	test_zones();
 	test_time();
 	mf::stop();
