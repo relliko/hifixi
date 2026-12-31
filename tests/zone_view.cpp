@@ -27,6 +27,9 @@
  *   ZONE_VIEW_HEIGHT=0: no height asked ([textures] height=0): the picture as before M9
  *   ZONE_VIEW_PARALLAX=<depth>: parallax occlusion on the relief at that depth ([textures] parallax_depth; zone::set_parallax)
  *   ZONE_VIEW_SUN="x y z": the day's sun toward there (y down), e.g. "0.9 -0.15 0.4" a low sun for the relief A/B
+ *   ZONE_VIEW_AIR="sun r g b  ambient r g b  fog r g b  fog start end  sky r g b": the light and air in place of the
+ *     made-up day's, as the game's weather has them (research/ffxi-re/tools/zone_weather.py: the diffuse x its intensity)
+ *   ZONE_VIEW_CACHE=<folder>\: the native renderers' shaders kept compiled there between runs
  *   ZONE_VIEW_BIAS=<b>: the colour maps' extra mip bias (draw_options::texture_bias), for the FSR A/B: e.g. Quality's
  *     -0.585 at ZONE_VIEW_SIZE 2/3 of the full size
  *   HIFIXI_PIVOT_INI: the overlays (zonemesh's dat_core; unset: config\pivot\pivot.ini beside build\, none here)
@@ -60,6 +63,8 @@
  *     camera on the ground, the second and third 1.3 yalms to its right and left
  *   ZONE_VIEW_CHAR_YAW="deg[|...]": the way each faces (as the view's yaw); none: the camera
  *   ZONE_VIEW_CHAR_HIDE=1: placed and measured but not drawn (no shadow, no capsule): the same picture without them
+ *   ZONE_VIEW_SHINE=plain: the parts the game marks shiny mirror a plain gradient (docs/character-shine.md), the sky's
+ *     colour from above and kSideShare of the ambient from the side; none, or off: they don't
  *     It prints each one's pixels' mean brightness in the picture and the ground's round its feet.
  *   Their light is the frame's made-up sun and ambient as the game would set an actor's (light slot 0 and AMBIENT), and
  *   the game's own lamp slot (the zone's strongest lamp at the root, directional) with ZONE_VIEW_LAMPS; per pixel (the
@@ -76,6 +81,7 @@
 #include "../src/chars/charoptions.hpp"
 #include "../src/chars/os2.hpp"
 #include "../src/host/retire.hpp"
+#include "../src/host/shadercache.hpp"
 #include "../src/pack/memwatch.hpp"
 #include "../src/pack/stream.hpp"
 #include "../src/render/grass_render.hpp"
@@ -678,6 +684,8 @@ int main(int argc, char **argv)
 		return 1;
 	}
 	const uint32_t map = uint32_t(std::strtoul(argv[1], nullptr, 10));
+	if (wchar_t cache[MAX_PATH] = L""; GetEnvironmentVariableW(L"ZONE_VIEW_CACHE", cache, MAX_PATH) != 0)
+		hifi::shadercache::set_folder(cache);
 	if (const char *size = std::getenv("ZONE_VIEW_SIZE"); size != nullptr && std::sscanf(size, "%ux%u", &W, &H) != 2)
 		W = 1600, H = 900;
 	const char *out = argv[2];
@@ -932,6 +940,23 @@ int main(int argc, char **argv)
 	f.fog_start = top ? 1e5f : 150.0f;
 	f.fog_end = top ? 2e5f : 600.0f;
 	f.fog_scale = 1.0f;
+	if (const char *air = std::getenv("ZONE_VIEW_AIR"); air != nullptr)
+	{
+		float v[14] = {};
+		if (std::sscanf(air, "%f %f %f %f %f %f %f %f %f %f %f %f %f %f", v, v + 1, v + 2, v + 3, v + 4, v + 5, v + 6, v + 7, v + 8, v + 9, v + 10, v + 11, v + 12, v + 13) != 14)
+		{
+			std::printf("ZONE_VIEW_AIR: 14 numbers wanted\n");
+			return 1;
+		}
+		std::memcpy(f.sun, v, 12);
+		std::memcpy(f.sun_bump, v, 12);
+		std::memcpy(f.ambient, v + 3, 12);
+		std::memcpy(f.ambient_bump, v + 3, 12);
+		std::memcpy(f.fog, v + 6, 12);
+		f.fog_start = v[9];
+		f.fog_end = v[10];
+		std::memcpy(sky, v + 11, 12);
+	}
 	std::vector<const zm::placement *> order;
 	for (const zm::placement &p : d.placements)
 		order.push_back(&p);
@@ -1262,6 +1287,15 @@ int main(int argc, char **argv)
 		inj::set_options(ch::options::kPerPixelByDefault, false);
 		inj::set_sun(sun_dir, 1.0f);
 		inj::set_lamps(nullptr, 0);
+		if (const char *sh = std::getenv("ZONE_VIEW_SHINE"); sh != nullptr && std::strcmp(sh, "plain") == 0)
+		{
+			ch::shine_look look;
+			look.on = true;
+			std::memcpy(look.sky, sky, 12);
+			for (int k = 0; k < 3; ++k)
+				look.side[k] = ch::shine::kSideShare * f.ambient[k];
+			inj::set_shine(look);
+		}
 		inj::set_clock(3.0);
 		// (their capsules for World FX, as the add-on hands the actors near: the feet and a size, the lamps' shadows and the
 		// grass pushed aside; after ZONE_VIEW_BODY's when there is one. Their meshes into the casters' map: set_casters)

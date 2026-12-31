@@ -129,7 +129,7 @@ here holds for the 32-bit process (no DXR there; see memory no-dxr-32bit.md).
   signature has two more root parameters, 8 a CBV at b2 (the shadow block, in the zone's upload ring after the lamps,
   256-aligned: `draw.cpp` `kShadowAt`) and 9 an SRV at t6 (World FX's shadow map copy, a raw buffer), pixel shader only:
   10 parameters, 20 DWORDs (`draw.cpp:777`). The characters' the same at 7 (b2, after the ring slot's two halves:
-  `chardraw.cpp` `kShadowAt`) and 8 (t7): 9 parameters, 23 DWORDs (`chardraw.cpp:1587`). Both are always set before a
+  `chardraw.cpp` `kShadowAt`) and 8 (t7): 9 parameters, 24 DWORDs (10 of them parameter 1's constants, the last how much a group shines). Both are always set before a
   model or zone draw (`zone_renderer::record`, `char_renderer::begin`); with no block to apply the CBV says so (`ss_sun.w`
   0 and `ss_mode.z` 0, no lookup runs) and the SRV gets the ring's own address, valid and never read: a root SRV has no
   bounds and no null. The casters' and composite draws bind neither: their shaders don't read b2/t6/t7.

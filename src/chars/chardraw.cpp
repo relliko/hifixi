@@ -370,14 +370,14 @@ float4 shade(v2p i, out float share, out bool shadowed)
 		const float3 c = saturate(2 * t.rgb);
 		const float l = dot(c, k);
 		const float3 f0 = lerp(0.02, saturate(c / max(max(c.r, max(c.g, c.b)), 0.05)) * lerp(0.55, 1.0, l), metal);
-		const float rough = lerp(0.8, lerp(0.34, 0.17, saturate(l * 1.4)), metal);
+		const float rough = lerp(0.8, lerp(0.34, 0.17, saturate(l * 1.4)) * lerp(1, 0.75, saturate((amount - 1) / 0.6)), metal);
 		float3 dir;
 		const float3 sun = sun_light(m, dir);
 		const float3 sun_glint = dot(sun, k) > 0 && dot(dir, dir) > 1e-6 ? shine_glint(n, v, normalize(dir), f0, max(rough, 0.18)) * sun * in_sun : 0;
 		float3 glints = sun_glint;
 		[branch] if (sl_on())
 			glints += sl_glint(i.world, n, ng, v, f0, max(rough, 0.12), true);
-		const float ease = 1.0 / (1 + 0.6 * dot(glints, k)), gain = 1.15 * max(1, amount);
+		const float ease = 1.0 / (1 + 0.6 * dot(glints, k)), gain = 1.15; // (a strength past 1 makes it wholly metal and sharper, not brighter: past that, dark steel burnt out white)
 		const float3 add = gain * (shine_around(reflect(-v, n), rough) * shine_env(f0, rough, saturate(dot(n, v))) + glints * ease);
 		// (the light painted on it gives way to what it mirrors; the two together never past white)
 		const float3 kept = saturate(rgb * lerp(1, 0.5, saturate(1.2 * max(f0.r, max(f0.g, f0.b)))));

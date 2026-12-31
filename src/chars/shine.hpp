@@ -35,6 +35,10 @@ namespace hifi::chars
 
 namespace hifi::chars::shine
 {
+	// The plain gradient's side from the ambient light: what stands round about isn't the light but surfaces lit by it, and
+	// the game's walls and ground send back about this much
+	inline constexpr float kSideShare = 0.4f;
+
 	// How much a group shines, 1 as most armour does (dword 9 at 64); 0 for one that isn't shiny. The faintest (leather,
 	// a suit's silk: 10 to 25) stay faint. A broken number counts as 1.
 	inline float strength(const os2::group &g)
