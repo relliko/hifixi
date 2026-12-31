@@ -99,6 +99,7 @@
 #include "../src/zone/zone_gpu.hpp"
 #include "../src/zone/zoneshadow.hpp"
 #include "game_dump.hpp"
+#include "settings_stubs.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -679,8 +680,6 @@ namespace
 // (HiFi XI's options and World FX's settings: not looked at)
 extern "C" int __cdecl hifixi_option(const char *, const char *, char *, uint32_t) { return 0; }
 extern "C" void __cdecl hifixi_set_option(const char *, const char *, const char *) {}
-extern "C" int __cdecl worldfx_setting(const char *, char *, uint32_t) { return 0; }
-extern "C" const char *__cdecl worldfx_folder() { return ""; }
 
 int main(int argc, char **argv)
 {
@@ -1168,6 +1167,41 @@ int main(int argc, char **argv)
 		fl.water = true;
 		fl.time = 3.0f;
 	}
+	// (ZONE_VIEW_SEA=<file>: a SEA1 file drawn as World FX's sea; open: the zone's open sea (Jeuno's), as in game)
+	if (wchar_t wf[MAX_PATH] = L""; fx && GetEnvironmentVariableW(L"ZONE_VIEW_SEA", wf, MAX_PATH) != 0)
+	{
+		grass::blade_file sea;
+		std::string sea_why;
+		uint32_t sheets = 0;
+		fl.open_sea = std::wcscmp(wf, L"open") == 0 && grass::make_open_sea(map, sea);
+		if ((!fl.open_sea && !grass::read_sea_file(wf, sea, sheets, sea_why)) || !wfx.upload_sea(sea, sea_why))
+		{
+			std::printf("ZONE_VIEW_SEA: %s\n", sea_why.c_str());
+			return 1;
+		}
+		fl.water = fl.sea = true;
+		fl.time = 3.0f;
+		fl.sea_distance = fl.open_sea ? hifi::open_sea::kDrawn : 20000.0f;
+	}
+	// (ZONE_VIEW_DOME="segments, then 8 x (r g b height)": the weather record's sky, for World FX's own; its horizon colour
+	// is the fog World FX's water knows; ZONE_VIEW_AIR's sun lights the glints)
+	if (const char *dv = std::getenv("ZONE_VIEW_DOME"); dv != nullptr && fx)
+	{
+		std::string text = dv;
+		char *at_text = text.data();
+		fl.dome.on = true;
+		fl.dome.segments = uint32_t(std::strtoul(at_text, &at_text, 10));
+		for (auto &stop : fl.dome.stops)
+			for (float &v : stop)
+				v = std::strtof(at_text, &at_text);
+		for (int k = 0; k < 3; ++k)
+		{
+			fl.dome.clear[k] = fl.dome.stops[0][k];
+			fl.fog[k] = fl.dome.stops[0][k] / 255.0f;
+			fl.sky[k] = fl.dome.stops[3][k] / 255.0f;
+		}
+		fl.fog_known = true;
+	}
 	if (wchar_t sf[MAX_PATH] = L""; fx && GetEnvironmentVariableW(L"ZONE_VIEW_SNOW", sf, MAX_PATH) != 0)
 	{
 		grass::rain_file rain;
@@ -1625,6 +1659,9 @@ int main(int argc, char **argv)
 	}
 	if (const char *wv = std::getenv("ZONE_VIEW_WIND"); wv != nullptr)
 		fl.wx.wind_strength = std::strtof(wv, nullptr);
+	// (ZONE_VIEW_VEIL="veil r g b dark": the weather's veil over the sky, mist's, and how much darker it is; with ZONE_VIEW_DOME)
+	if (const char *wv = std::getenv("ZONE_VIEW_VEIL"); wv != nullptr)
+		std::sscanf(wv, "%f %f %f %f %f", &fl.wx.cloud_veil, &fl.wx.veil_colour[0], &fl.wx.veil_colour[1], &fl.wx.veil_colour[2], &fl.wx.sky_dark);
 	for (uint64_t n = 1; fx && n < last; ++n)
 	{
 		if (film != nullptr && n > 10)

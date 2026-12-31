@@ -2,7 +2,7 @@
 
 // The game's weather left out while World FX draws its own (began as the worldfx addon's /worldfx gamerain, in C++):
 // the effect element draw's "mov al, [ebp+17Ah]" (FFXiMain 04609D) becomes a call to a routine of ours that also skips
-// weather elements. While World FX draws all of the weather (worldfx_weather_drawn's kWeatherFxAll) the routine's all
+// weather elements. While World FX draws all of the weather (worldfx::weather_drawn's kWeatherFxAll) the routine's all
 // word is set and it skips every weather element, sky layers too; otherwise, while World FX draws its rain or snow
 // (kWeatherFxRain, kWeatherFxSnow), it skips those on its list (weather folder name, model name), keeping their sky
 // layers. World FX is asked at every update.

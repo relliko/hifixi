@@ -28,6 +28,7 @@ namespace hifi::shadermeter
 		bool shown = false;
 		float fraction = 0.0f; // (0 to 1; never goes back while it's shown)
 		unsigned done = 0, total = 0;
+		bool pipelines = false; // (the driver's part, pipewarm.hpp; else shaders being compiled)
 	};
 	struct state
 	{
@@ -35,6 +36,7 @@ namespace hifi::shadermeter
 		std::vector<item> items;
 		double since = 0.0, finished = 0.0;
 		float highest = 0.0f;
+		bool pipelines = false; // (what the lot began with)
 	};
 	inline state &get()
 	{
@@ -50,7 +52,7 @@ namespace hifi::shadermeter
 	}
 
 	// count more shaders to compile, seconds[i] (or a second each) expected: the first one's number, the others after it
-	inline size_t add(size_t count, const float *seconds = nullptr, double now = clock())
+	inline size_t add(size_t count, const float *seconds = nullptr, double now = clock(), bool pipelines = false)
 	{
 		state &s = get();
 		std::lock_guard<std::mutex> lock(s.mutex);
@@ -62,6 +64,7 @@ namespace hifi::shadermeter
 			s.items.clear();
 			s.since = now;
 			s.highest = 0.0f;
+			s.pipelines = pipelines;
 		}
 		const size_t first = s.items.size();
 		s.items.resize(first + count);
@@ -105,6 +108,7 @@ namespace hifi::shadermeter
 				got += i.expected * 0.9 * (1.0 - std::exp(-1.5 * (now - i.started) / i.expected));
 		}
 		l.total = unsigned(s.items.size());
+		l.pipelines = s.pipelines;
 		if (l.total == 0)
 			return l;
 		const bool whole = l.done == l.total;

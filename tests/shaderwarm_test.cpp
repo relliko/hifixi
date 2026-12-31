@@ -5,14 +5,19 @@
  *   - every native renderer's shaders compiled ahead into an empty folder, the count followed meanwhile from here;
  *   - then the renderers made on WARP: every shader read back, not one compiled (a list that misses one, or says it
  *     otherwise than its init asks for it, would freeze the game for it);
- *   - and a second start: nothing to do, ready, no bar.
+ *   - and a second start: nothing to do, ready, no bar;
+ *   - the light split asked for still after a frame of a second and more (2026-12-30: it wasn't, and the zone's, the
+ *     blades' and the characters' other pipelines were made in that frame, 4 s of the driver's), and let go once World FX
+ *     stops taking it.
  * build\shaderwarm_test.exe (its folder: %TEMP%\hifixi_shaderwarm_test, emptied first)
  */
 
 #include "../src/host/native_shaders.hpp"
 #include "../src/chars/chardraw.hpp"
 #include "../src/zone/draw.hpp"
+#include "../src/zone/light_split.hpp"
 #include "../src/zone/zoneshadow.hpp"
+#include "settings_stubs.hpp"
 #include <d3d12.h>
 #include <dxgi1_4.h>
 #include <cstdio>
@@ -21,8 +26,6 @@
 // (HiFi XI's options and World FX's settings: not looked at)
 extern "C" int __cdecl hifixi_option(const char *, const char *, char *, uint32_t) { return 0; }
 extern "C" void __cdecl hifixi_set_option(const char *, const char *, const char *) {}
-extern "C" int __cdecl worldfx_setting(const char *, char *, uint32_t) { return 0; }
-extern "C" const char *__cdecl worldfx_folder() { return ""; }
 
 static int failed = 0;
 static void check(bool ok, const char *what)
@@ -133,6 +136,48 @@ int main()
 	while (!warm::ready())
 		Sleep(1);
 	check(compiled == 0 && !meter::read(meter::clock() + 5.0).shown, "the next start: nothing to compile, no bar");
+
+	{
+		namespace light = hifi::light;
+		ID3D12CommandAllocator *allocator = nullptr;
+		ID3D12GraphicsCommandList *list = nullptr;
+		device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator));
+		device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator, nullptr, IID_PPV_ARGS(&list));
+		D3D12_RESOURCE_DESC d = {};
+		d.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+		d.Width = d.Height = 64;
+		d.DepthOrArraySize = d.MipLevels = 1;
+		d.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+		d.SampleDesc.Count = 1;
+		d.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+		const D3D12_HEAP_PROPERTIES hp = { D3D12_HEAP_TYPE_DEFAULT };
+		ID3D12Resource *world = nullptr;
+		device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &d, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&world));
+		D3D12_CPU_DESCRIPTOR_HANDLE rtv = {};
+		const auto pass = [&] {
+			const bool lit = light::begin(list, device, world, rtv);
+			if (lit)
+				light::end(list);
+			return lit;
+		};
+		const auto later = [] { light::detail::g.asked_at -= 2 * light::kWantedMs; }; // (two seconds go by)
+		check(!pass(), "the light split: not drawn before World FX asks for it");
+		light::take();
+		check(pass() && pass() && light::take() != nullptr, "drawn by the zone's and the characters' passes, and taken");
+		later();
+		const bool zone_lit = pass(), chars_lit = pass();
+		check(zone_lit && chars_lit && light::take() != nullptr, "after a frame of two seconds: both passes draw it all the same");
+		pass();
+		later();
+		check(!pass(), "World FX stopped taking it: no longer drawn");
+		light::take();
+		check(pass(), "and drawn again once it asks");
+		light::release();
+		list->Close();
+		list->Release();
+		allocator->Release();
+		world->Release();
+	}
 
 	zone.release();
 	shadow.release();

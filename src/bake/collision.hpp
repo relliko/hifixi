@@ -30,6 +30,7 @@ namespace hifi::bake::collision
 	{
 		double p[3][3]; // (corners, each x, y, z)
 		uint32_t terrain;
+		bool mirrored; // (its mesh is placed mirrored: (p1 - p0) x (p2 - p0) points into it, not out of it)
 	};
 
 	// A zone's DAT read whole (file id 100 + zone). False with why; none set as well when no ROM has it (an id that
@@ -47,6 +48,8 @@ namespace hifi::bake::collision
 	// False with why when there's nothing to walk: none set too when the DAT has no MZB or the MZB no collision (the
 	// Python's ValueError), not when it can't be read (its struct.error, or the key tables not found)
 	bool open(const std::vector<uint8_t> &dat, reader &rd, result &r);
+	// The same of an MZB chunk's body already in rd.m, as the file has it (no second copy of it is made)
+	bool open_mzb(reader &rd, result &r);
 
 	// zone_collision.triangles: every collision triangle, in the Python's order (the pairs in turn, each mesh's
 	// triangles in turn), handed to f (const triangle &) as it's made, so a baker keeps only what it needs; returns how
@@ -179,6 +182,7 @@ namespace hifi::bake::collision
 				return true;
 			};
 			triangle t;
+			t.mirrored = M[0] * (M[5] * M[10] - M[6] * M[9]) - M[1] * (M[4] * M[10] - M[6] * M[8]) + M[2] * (M[4] * M[9] - M[5] * M[8]) < 0;
 			for (uint32_t k = 0; k < count; ++k)
 			{
 				const size_t at = size_t(io + uint64_t(k) * 8);

@@ -1,5 +1,5 @@
 /*
- * Offline test of the glows HiFi XI sends World FX (src/game/glows.cpp, worldfx_glows), as the worldfx addon's
+ * Offline test of the glows HiFi XI sends World FX (src/game/glows.cpp, worldfx::set_glows), as the worldfx addon's
  * t_glows.py tested its Lua: an FFXiMain dump mapped at its own base, with a made-up game state the dump has no copy of
  * (its heap): the task list and the effects' view matrix, and Ashita's entity list. Each dump in a process of its own
  * (the code is looked for once a process, and the two dumps' images overlap).
@@ -33,6 +33,7 @@
 
 #include "game_dump.hpp"
 #include "../src/game/glows.hpp"
+#include "settings_stubs.hpp"
 #include <process.h>
 #include <algorithm>
 #include <array>
@@ -675,7 +676,7 @@ namespace
 }
 
 // World FX's functions the code calls: the glows recorded, no settings, no folder
-extern "C" void __cdecl worldfx_glows(const uint32_t *words, uint32_t count)
+void worldfx::set_glows(const uint32_t *words, uint32_t count)
 {
 	std::vector<glow> sent;
 	for (uint32_t i = 0; i < count; ++i)
@@ -693,19 +694,10 @@ extern "C" void __cdecl worldfx_glows(const uint32_t *words, uint32_t count)
 	g_sends.push_back(sent);
 }
 
-extern "C" int __cdecl worldfx_setting(const char *, char *, uint32_t)
-{
-	return 0;
-}
-
 // (HiFi XI's own options: none set here, each its default)
 extern "C" int __cdecl hifixi_option(const char *, const char *, char *, uint32_t) { return 0; }
 extern "C" void __cdecl hifixi_set_option(const char *, const char *, const char *) {}
 
-extern "C" const char *__cdecl worldfx_folder()
-{
-	return "";
-}
 
 int main(int argc, char **argv)
 {

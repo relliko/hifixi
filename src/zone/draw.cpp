@@ -839,14 +839,53 @@ light_out ps_light(v2p i)
 
 	ID3D12PipelineState *zone_renderer::pipeline(const draw_target &t, bool blended, int cull, bool door)
 	{
-		const bool light = t.light_rtv.ptr != 0;
-		const uint64_t key = uint64_t(t.rtv_format) | uint64_t(t.dsv_format) << 8 | uint64_t(t.samples) << 16 | uint64_t(blended) << 24 | uint64_t(cull) << 25 |
-			uint64_t(door) << 27 | uint64_t(light) << 28;
+		const uint64_t key = pipeline_key(t, blended, cull, door);
 		const auto known = _pipelines.find(key);
 		if (known != _pipelines.end())
 			return known->second;
+		D3D12_GRAPHICS_PIPELINE_STATE_DESC d;
+		describe(t, blended, cull, door, d);
+		ID3D12PipelineState *const pso = pipewarm::make_late(_device, d);
+		_pipelines[key] = pso;
+		return pso;
+	}
+
+	uint64_t zone_renderer::pipeline_key(const draw_target &t, bool blended, int cull, bool door)
+	{
+		return uint64_t(t.rtv_format) | uint64_t(t.dsv_format) << 8 | uint64_t(t.samples) << 16 | uint64_t(blended) << 24 | uint64_t(cull) << 25 |
+			uint64_t(door) << 27 | uint64_t(t.light_rtv.ptr != 0) << 28;
+	}
+
+	void zone_renderer::make_pipelines(const pipewarm::formats &world)
+	{
+		draw_target t;
+		t.rtv_format = world.world;
+		t.dsv_format = world.depth;
+		t.samples = world.samples;
+		std::vector<pipewarm::group> groups;
+		for (int light = world.samples > 1 ? 0 : 1; light >= 0; --light) // (no light split in a multisampled world)
+		{
+			t.light_rtv.ptr = SIZE_T(light); // (only whether there's one)
+			pipewarm::group g;
+			g.seconds = 3.0f;
+			for (int door = 0; door < 2; ++door)
+				for (int blended = 0; blended < 2; ++blended)
+					for (int cull = 0; cull < 3; ++cull)
+					{
+						pipewarm::wanted w = { pipeline_key(t, blended != 0, cull, door != 0), {} };
+						describe(t, blended != 0, cull, door != 0, w.desc);
+						g.all.push_back(w);
+					}
+			groups.push_back(std::move(g));
+		}
+		pipewarm::make_all(_device, groups, _pipelines);
+	}
+
+	void zone_renderer::describe(const draw_target &t, bool blended, int cull, bool door, D3D12_GRAPHICS_PIPELINE_STATE_DESC &d) const
+	{
+		const bool light = t.light_rtv.ptr != 0;
 		ID3DBlob *const ps = static_cast<ID3DBlob *>(light ? _ps_light : _ps);
-		D3D12_GRAPHICS_PIPELINE_STATE_DESC d = {};
+		d = {};
 		d.pRootSignature = _root;
 		d.VS = { static_cast<ID3DBlob *>(_vs)->GetBufferPointer(), static_cast<ID3DBlob *>(_vs)->GetBufferSize() };
 		d.PS = { ps->GetBufferPointer(), ps->GetBufferSize() };
@@ -885,11 +924,6 @@ light_out ps_light(v2p i)
 			b.DestBlend = b.DestBlendAlpha = D3D12_BLEND_INV_SRC_ALPHA;
 			b.BlendOp = b.BlendOpAlpha = D3D12_BLEND_OP_ADD;
 		}
-		ID3D12PipelineState *pso = nullptr;
-		if (FAILED(_device->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&pso))))
-			pso = nullptr;
-		_pipelines[key] = pso;
-		return pso;
 	}
 
 	draw_stats zone_renderer::record(ID3D12GraphicsCommandList *list, const draw_target &t, const frame &f, const draw_options &o, uint64_t frame_number)

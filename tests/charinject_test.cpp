@@ -64,6 +64,7 @@
 #include "../src/pack/validate.hpp"
 #include "../src/render/sun_shadows.hpp"
 #include "../src/zone/light_split.hpp"
+#include "settings_stubs.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -612,12 +613,6 @@ LONG WINAPI report_crash(EXCEPTION_POINTERS *e)
 
 extern "C" int __cdecl hifixi_option(const char *, const char *, char *, uint32_t) { return 0; }
 extern "C" void __cdecl hifixi_set_option(const char *, const char *, const char *) {}
-extern "C" int __cdecl worldfx_setting(const char *, char *, uint32_t) { return 0; }
-extern "C" const char *__cdecl worldfx_folder() { return ""; }
-namespace hifi::backend
-{
-	void log(int, const char *) {} // (src/chars/chartest.cpp's lines; the backend isn't linked here)
-}
 
 int main(int argc, char **argv)
 {
@@ -719,7 +714,19 @@ int main(int argc, char **argv)
 	check(settled && all_ready, "the Mithra's " + std::to_string(L.meshes.size()) + " meshes and " + std::to_string(L.textures) + " textures on the GPU: " +
 		ch::cache::status()[0]);
 	std::string why;
-	check(inj::prepare(device, why), "the renderer made" + (why.empty() ? "" : ": " + why));
+	{
+		// (on its thread with every pipeline, as the plugin has it made: no draw below may make one, checked at the end)
+		hifi::pipewarm::formats world;
+		world.world = DXGI_FORMAT_R8G8B8A8_UNORM;
+		if (getenv("CHARS_MSAA") != nullptr)
+			world.samples = UINT(atoi(getenv("CHARS_MSAA")));
+		int waits = 0;
+		const ULONGLONG began = GetTickCount64();
+		hifi::pipewarm::state made;
+		while ((made = inj::prepare_ahead(device, world, why)) == hifi::pipewarm::state::waiting && ++waits < 12000)
+			Sleep(10);
+		check(waits > 0 && made == hifi::pipewarm::state::up && inj::ready(), "the renderer made on its thread, every pipeline ahead (" + std::to_string(GetTickCount64() - began) + " ms)" + (why.empty() ? "" : ": " + why));
+	}
 	inj::set_options(getenv("CHARS_PERPIXEL") != nullptr, getenv("CHARS_DETAIL") != nullptr); // (the per-pixel option: CHARS_PERPIXEL=1; the detail maps: CHARS_DETAIL=1)
 	// (with it the zone's sun, as the plugin passes it: the models' light 0 below is that sun, for its highlight)
 	// (CHARS_SUN="x y z": toward the sun from elsewhere, y down: e.g. a low sun for M9's relief pictures)
@@ -2751,7 +2758,14 @@ int main(int argc, char **argv)
 					ch::cache::stop();
 					ch::cache::frame_tick(device, now += 1.0);
 					const loaded again_ = with_strength(64, 0x4000000);
-					const bool ready_again = wait_ready(again_) && inj::prepare(device, why);
+					const bool ready_again = wait_ready(again_) && [&] {
+						hifi::pipewarm::formats world; // (ahead again, as at the start)
+						world.world = DXGI_FORMAT_R8G8B8A8_UNORM;
+						hifi::pipewarm::state made;
+						for (int k = 0; (made = inj::prepare_ahead(device, world, why)) == hifi::pipewarm::state::waiting && k < 12000; ++k)
+							Sleep(10);
+						return made == hifi::pipewarm::state::up;
+					}();
 					inj::on_marker(Az); // (the depth and its planes told again, as at the next mark)
 					const D3D12_RESOURCE_STATES write[2] = { D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_DEPTH_WRITE };
 					inj::set_depth_planes(Az, write);
@@ -2793,6 +2807,10 @@ int main(int argc, char **argv)
 			}
 			fclose(fo);
 		}
+	}
+	{
+		const auto &late = hifi::pipewarm::late();
+		check(late.made == 0, "no pipeline made at a draw: " + std::to_string(late.made) + " (the longest " + std::to_string(late.longest_ms) + " ms)");
 	}
 	inj::release();
 	ch::cache::stop();

@@ -20,4 +20,7 @@ namespace hifi::chars::options
 	// [chars] shine: the parts the game marks shiny mirror what's around them (docs/character-shine.md); per pixel only,
 	// no menu entry (/hifi nativechars shine)
 	constexpr bool kShineByDefault = true;
+	// [chars] motion: feet on the ground, weight, the head leading, tails and flaps on springs (docs/character-motion.md);
+	// no menu entry (/hifi nativechars motion)
+	constexpr bool kMotionByDefault = true;
 }

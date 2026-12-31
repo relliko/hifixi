@@ -88,9 +88,6 @@ namespace hifi::backend
 				sink(level, text);
 		}
 
-		// The core's port
-		void port_log(int level, const char *text) { write_log(level, text); }
-
 		bool ini_get(const char *key, std::wstring &out)
 		{
 			wchar_t wkey[64];
@@ -107,6 +104,8 @@ namespace hifi::backend
 		}
 		void ini_set(const char *key, const wchar_t *value)
 		{
+			if (g_settings.empty()) // (no file known yet: Windows would write into win.ini)
+				return;
 			wchar_t wkey[64];
 			size_t i = 0;
 			for (; key[i] != 0 && i + 1 < 64; ++i)
@@ -132,43 +131,8 @@ namespace hifi::backend
 				}
 			return false;
 		}
-		bool port_get_bool(const char *key, bool &value)
-		{
-			std::wstring s;
-			if (!safe_off(key, s) && !ini_get(key, s))
-				return false;
-			value = s == L"1" || _wcsicmp(s.c_str(), L"true") == 0;
-			return true;
-		}
-		bool port_get_float(const char *key, float &value)
-		{
-			std::wstring s;
-			if (!safe_off(key, s) && !ini_get(key, s))
-				return false;
-			value = std::wcstof(s.c_str(), nullptr);
-			return true;
-		}
-		bool port_get_int(const char *key, int &value)
-		{
-			std::wstring s;
-			if (!safe_off(key, s) && !ini_get(key, s))
-				return false;
-			value = int(std::wcstol(s.c_str(), nullptr, 10));
-			return true;
-		}
-		// (written as the add-on's were: 0 or 1, the shortest float that reads back the same)
-		void port_set_bool(const char *key, bool value) { ini_set(key, value ? L"1" : L"0"); }
-		void port_set_float(const char *key, float value)
-		{
-			char s[32];
-			const auto r = std::to_chars(s, s + sizeof(s) - 1, value);
-			*r.ptr = 0;
-			wchar_t w[32];
-			for (size_t i = 0; i <= size_t(r.ptr - s); ++i)
-				w[i] = wchar_t(s[i]);
-			ini_set(key, w);
-		}
-		void port_set_int(const char *key, int value) { ini_set(key, std::to_wstring(value).c_str()); }
+		// One of World FX's settings as text, the safe start's word first
+		bool setting_text(const char *key, std::wstring &out) { return !g_settings.empty() && (safe_off(key, out) || ini_get(key, out)); }
 
 		// HiFi XI's settings file: HIFIXI_SETTINGS when set (the tests), else config\hifixi\settings.ini beside the
 		// plugins folder this DLL is in (the game's)
@@ -386,7 +350,7 @@ namespace hifi::backend
 			}
 		}
 
-		void setup_port(const wchar_t *folder = nullptr)
+		void setup(const wchar_t *folder = nullptr)
 		{
 			wchar_t path[MAX_PATH] = L"";
 			GetModuleFileNameW(nullptr, path, MAX_PATH);
@@ -420,16 +384,6 @@ namespace hifi::backend
 						"ambient occlusion, water reflections, rain, snow, cloud quality and lamp shadows off for this session");
 				}
 			}
-			worldfx::port p;
-			p.log = port_log;
-			p.get_bool = port_get_bool;
-			p.get_float = port_get_float;
-			p.get_int = port_get_int;
-			p.set_bool = port_set_bool;
-			p.set_float = port_set_float;
-			p.set_int = port_set_int;
-			p.folder = g_folder;
-			worldfx::set_port(p);
 			worldfx::load_settings();
 		}
 
@@ -673,9 +627,9 @@ namespace hifi::backend
 	{
 		if (g_started.load())
 			return true;
-		setup_port();
+		setup();
 		write_log(0, "HiFi XI: starting before the game's Direct3D 12 device (the starter, bootloader\\dxgi.dll)");
-		worldfx::before_device(true);
+		worldfx::before_device();
 		std::string why;
 		g_early = true;
 		g_started = true;
@@ -711,7 +665,7 @@ namespace hifi::backend
 	{
 		if (g_started.load())
 			return true;
-		setup_port();
+		setup();
 		worldfx::set_crash_reports_status("off (Direct3D 12's device was made before HiFi XI loaded: HiFi XI's starter, bootloader\\dxgi.dll, makes them possible)");
 		g_early = false;
 		if (!direct_channel(true))
@@ -792,6 +746,44 @@ namespace hifi::backend
 
 	bool own_d3d8() { return g_own_d3d8.load(); }
 
+	bool read_setting(const char *key, bool &value)
+	{
+		std::wstring s;
+		if (!setting_text(key, s))
+			return false;
+		value = s == L"1" || _wcsicmp(s.c_str(), L"true") == 0;
+		return true;
+	}
+	bool read_setting(const char *key, float &value)
+	{
+		std::wstring s;
+		if (!setting_text(key, s))
+			return false;
+		value = std::wcstof(s.c_str(), nullptr);
+		return true;
+	}
+	bool read_setting(const char *key, int &value)
+	{
+		std::wstring s;
+		if (!setting_text(key, s))
+			return false;
+		value = int(std::wcstol(s.c_str(), nullptr, 10));
+		return true;
+	}
+	// (0 or 1; the shortest float that reads back the same)
+	void write_setting(const char *key, bool value) { ini_set(key, value ? L"1" : L"0"); }
+	void write_setting(const char *key, float value)
+	{
+		char s[32];
+		const auto r = std::to_chars(s, s + sizeof(s) - 1, value);
+		*r.ptr = 0;
+		wchar_t w[32];
+		for (size_t i = 0; i <= size_t(r.ptr - s); ++i)
+			w[i] = wchar_t(s[i]);
+		ini_set(key, w);
+	}
+	void write_setting(const char *key, int value) { ini_set(key, std::to_wstring(value).c_str()); }
+
 	bool setting(const char *key, std::string &value)
 	{
 		std::wstring w;
@@ -871,7 +863,7 @@ namespace hifi::backend
 			return false;
 		if (settings_file != nullptr)
 			SetEnvironmentVariableW(L"HIFIXI_SETTINGS", settings_file);
-		setup_port(folder);
+		setup(folder);
 		return true;
 	}
 
@@ -1030,19 +1022,6 @@ extern "C" __declspec(dllexport) void __cdecl hifixi_zone_status(char *out, uint
 	std::snprintf(out, size, "%s", all.c_str());
 }
 
-// For the worldfx Ashita addon (0.16): one of World FX's settings ([worldfx] in HiFi XI's settings file), as its text;
-// 0 when it isn't set (the default then)
-extern "C" __declspec(dllexport) int __cdecl worldfx_setting(const char *key, char *out, uint32_t size)
-{
-	std::string value;
-	if (key == nullptr || out == nullptr || size == 0 || !hifi::backend::setting(key, value))
-		return 0;
-	const size_t n = std::min<size_t>(value.size(), size - 1);
-	std::memcpy(out, value.data(), n);
-	out[n] = 0;
-	return 1;
-}
-
 // For HiFi XI's game side (src/game: hifps, drawcull): one of its options, in its own section of HiFi XI's settings
 // file ([hifps], [drawcull]), as its text; 0 when it isn't set (the default then)
 extern "C" __declspec(dllexport) int __cdecl hifixi_option(const char *section, const char *key, char *out, uint32_t size)
@@ -1060,19 +1039,4 @@ extern "C" __declspec(dllexport) int __cdecl hifixi_option(const char *section, 
 extern "C" __declspec(dllexport) void __cdecl hifixi_set_option(const char *section, const char *key, const char *value)
 {
 	hifi::backend::set_option(section, key, value);
-}
-
-// For the worldfx Ashita addon (0.16): the folder World FX's zone files are in (the add-on's was its own)
-extern "C" __declspec(dllexport) const char *__cdecl worldfx_folder()
-{
-	static std::string narrow;
-	if (narrow.empty())
-	{
-		const std::wstring &w = hifi::backend::folder();
-		const int n = WideCharToMultiByte(CP_ACP, 0, w.c_str(), int(w.size()), nullptr, 0, nullptr, nullptr);
-		narrow.assign(size_t(n), '\0');
-		if (n > 0)
-			WideCharToMultiByte(CP_ACP, 0, w.c_str(), int(w.size()), narrow.data(), n, nullptr, nullptr);
-	}
-	return narrow.c_str();
 }

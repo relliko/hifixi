@@ -77,7 +77,7 @@ Our own breadcrumbs (`WriteBufferImmediate`):
 Turning things on:
 
 - `D3D12DebugLayer=1` in settings.ini: read in `before_device` (`src/render/worldfx_core.cpp`), from the starter's
-  early start, before our d3d8.dll makes its device (`debug_layer_allowed`: the backend passes true).
+  early start, before our d3d8.dll makes its device.
 - `gpu_crash::enable_debug_layer`, `src/render/gpu_crash.cpp:194`: `EnableDebugLayer` (:204), and GBV only when
   the environment variable `HIFIXI_GBV=1` (:209-211). GBV is never in a setting.
 - Messages: `write_debug_messages` (`gpu_crash.cpp:219`), called each present (`worldfx_core.cpp:2809`), drops

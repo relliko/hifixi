@@ -1,17 +1,14 @@
 /*
- * World FX's core: what grass, the world shading, water, weather, lamps and the game's visibility tests do on each
- * of dgVoodoo's Direct3D 12 command lists and at each present, with the renderer (grass_render) doing the drawing.
- * It was the ReShade add-on's grass.cpp; since 2026-10-21 it's shared by two hosts that feed it the same events in
- * Direct3D 12's own terms:
- *   - the World FX ReShade add-on (..\reshade-worldfx\src\grass.cpp: ReShade's events and its ini, log and panel);
- *   - HiFi XI's plugin (src\backend: its own hooks on Direct3D 12, its own settings file).
- * The worldfx_* functions the worldfx Ashita addon calls are exported from here, so whichever DLL holds the core
- * answers them.
+ * World FX's core: what grass, the world shading, water, weather, lamps and the game's visibility tests do at each of
+ * the marks our d3d8.dll gives in the game's frame and at each present, with the renderer (grass_render) doing the
+ * drawing. HiFi XI's backend (src/backend) calls it, and has its log, its settings and its folder; what the game side
+ * tells it is in worldfx_feed.hpp.
  */
 
 #pragma once
 
 #include "grass_render.hpp"
+#include "worldfx_feed.hpp"
 #include <d3d12.h>
 #include <cstdint>
 #include <string>
@@ -19,28 +16,10 @@
 
 namespace worldfx
 {
-	// What the host gives the core
-	struct port
-	{
-		// A line for the host's log (level 0 info, 1 warning, 2 error)
-		void (*log)(int level, const char *text) = nullptr;
-		// A setting (false, value untouched, when it isn't set), and one changed in the panel: the add-on's are in
-		// ReShade.ini [FFXI_WORLDFX], HiFi XI's in its own file
-		bool (*get_bool)(const char *key, bool &value) = nullptr;
-		bool (*get_float)(const char *key, float &value) = nullptr;
-		bool (*get_int)(const char *key, int &value) = nullptr;
-		void (*set_bool)(const char *key, bool value) = nullptr;
-		void (*set_float)(const char *key, float value) = nullptr;
-		void (*set_int)(const char *key, int value) = nullptr;
-		// Where the zone files, worldfx.hlsl, the shader cache, worldfx-sunlit.txt and the crash report are (with a
-		// slash at the end): the add-on's folder, which is the game's bootloader folder
-		std::wstring folder;
-	};
-	void set_port(const port &p);
-	// The settings, read once (the host calls it after set_port)
+	// The settings read from HiFi XI's settings file, once (the backend's start)
 	void load_settings();
 
-	// The settings by name, for a host's own menu: each one's kind, range (low > high: none) and default (what it is
+	// The settings by name, for the menu: each one's kind, range (low > high: none) and default (what it is
 	// when not set or not a number). A flag is 0 or 1; a colour is three floats, kept as <key>R, <key>G, <key>B.
 	struct setting
 	{
@@ -54,7 +33,7 @@ namespace worldfx
 	const setting *find_setting(const char *key);
 	// A setting's value now; false when there's no such setting
 	bool get_setting(const char *key, float value[3]);
-	// A new value: kept to its range as when read, used from the next frame on, saved through the port
+	// A new value: kept to its range as when read, used from the next frame on, saved
 	bool set_setting(const char *key, const float value[3]);
 	// The grass colours learned so far forgotten (learned again from the ground)
 	void forget_colours();
@@ -109,10 +88,10 @@ namespace worldfx
 		uint64_t light_rtv = 0;
 	};
 
-	// Before the game's Direct3D 12 device is made: the GPU crash record (GpuCrashReports) and, where the host can
-	// have it, the debug layer (D3D12DebugLayer). Once.
-	void before_device(bool debug_layer_allowed);
-	// Why the crash reports are off, when the host couldn't call before_device in time
+	// Before the game's Direct3D 12 device is made: the GPU crash record (GpuCrashReports) and the debug layer
+	// (D3D12DebugLayer). Once.
+	void before_device();
+	// Why the crash reports are off, when the backend couldn't call before_device in time
 	void set_crash_reports_status(const std::string &status);
 	// The game's device (its window's): the renderer made for it. Again for another device moves everything there.
 	void attach(ID3D12Device *device);
@@ -161,22 +140,24 @@ namespace worldfx
 	// Each present, on the queue it's presented from (before it)
 	void on_present(ID3D12CommandQueue *queue);
 
-	// The settings panel, drawn through the host's UI (ImGui's, ReShade's or Ashita's): a widget returns true when it
-	// was changed or clicked
+	// The status lines (what's drawn, the zone's files, the weather, GPU time, pacing, crash reports), drawn through the
+	// menu's UI
 	struct ui
 	{
-		bool (*checkbox)(const char *label, bool *value) = nullptr;
-		bool (*slider_float)(const char *label, float *value, float low, float high, const char *format) = nullptr;
-		bool (*slider_int)(const char *label, int *value, int low, int high) = nullptr;
-		bool (*color_edit3)(const char *label, float rgb[3]) = nullptr; // (no inputs: the picker alone)
-		bool (*button)(const char *label) = nullptr;
-		bool (*header)(const char *label, bool default_open) = nullptr; // (a collapsing header: true while open)
 		void (*text)(const char *text) = nullptr;
 		void (*text_colored)(const float rgba[4], const char *text) = nullptr;
 		void (*text_disabled)(const char *text) = nullptr;
 		void (*text_wrapped)(const char *text) = nullptr;
 	};
-	void draw_panel(const ui &u);
-	// Its status lines alone (what's drawn, the zone's files, the weather, GPU time, pacing, crash reports)
 	void draw_status(const ui &u);
+
+	// For the core's test. The glows: [0] held (the last sent), [1] of them fixtures, [2] that went to the renderer last
+	// frame, [3] effects' left out last frame by a lit lamp, [4] lights (lamps and glows) the last drawing added
+	void glow_stats(uint32_t out[5]);
+	// The last drawing at the world's end: [0] blades, [1] draws, [2] the shading pass ran, [3] the game's state was put
+	// back after, [4] the sun's shadows were worked out
+	void last_draw(uint32_t out[5]);
+	// The world found: [0] its width, [1] its height (0 0: none), [2] whether the zone markers name it now, [3] how many
+	// markers have come since the device was attached
+	void world_found(uint32_t out[4]);
 }

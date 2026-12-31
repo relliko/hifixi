@@ -45,6 +45,10 @@ namespace hifi::game::fxdraw
 	// Each present: the native zone renderer's data of the renderer's map slots (0 the zone, 1 a second map; nullptr
 	// while not on the GPU): an MMB effect mesh is the zone's own model, drawn from it
 	void set_zones(zone::gpu_zone *zone, zone::gpu_zone *second);
+	// How far a fighter's main hand is drawn from where the game has it this frame (motionfeed::hand_move: rows 0-3, x y z
+	// each, on row vectors in the world), false when it's where the game has it: each sample of a weapon trail is moved
+	// by what the hand was when the sample was new. Null: the trails as the game has them
+	void set_hand_move(bool (*move)(uintptr_t actor, float rows[12]));
 
 	struct counts
 	{
@@ -78,6 +82,7 @@ namespace hifi::game::fxdraw
 		uintptr_t element_draw = 0, d3m_draw = 0;   // 046070, 040BA0
 		uintptr_t draw_matrix = 0, fog_env = 0;     // 045D40, 18BA20
 		uintptr_t d3a_draw = 0, trail_cb = 0, ring_draw = 0; // 03EB30, 01C930, 0565A0
+		uintptr_t entities = 0;                     // VA +480AF0 (the entity table, a trail's owner in it; 0: not found)
 		uintptr_t mmb_draw = 0, morph_draw = 0;     // 040C20, 03FBB0
 		uintptr_t vuanm_draw = 0, vu_walk = 0, vu_cursor = 0; // 03F130, 063C80, VA 0490B9D4
 		uintptr_t dist_draw = 0, vudist_draw = 0, dist_app = 0; // 0426F0, 043110, VA 048E666C

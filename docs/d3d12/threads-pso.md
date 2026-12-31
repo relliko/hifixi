@@ -173,6 +173,21 @@ Shader and PSO creation:
   until `shaderwarm::ready()`; the game draws its own zone and characters till then. A new shader goes in its renderer's
   `*_shader_jobs()` list, which init compiles from too (tests/shaderwarm_test.cpp: init compiles nothing itself).
   The small ones (2D, effects, world, upscale) still compile on the game thread when nothing is cached (0.2 s in all).
+- `src/host/pipewarm.hpp`: the zone's and characters' renderers are made on a thread of their own with every pipeline
+  they draw with (`prepare_ahead` in src/zone/inject.cpp and src/chars/charinject.cpp, polled each present by
+  `follow_native` and `follow_nativechars`), then swapped in on the game's thread. The driver's part of a shader (DXBC
+  to GPU code) can take seconds. Those threads (below normal, at most 4 creating at once) call the device with no lock
+  of ours held but `make_all`'s map lock taken after each creation; nothing else sees the renderer till it's handed
+  over, so its map needs no lock. The job holds a reference to the device; one forgotten (a release, another device) is
+  let go on its thread, never having been drawn with. The world is taken to be RGBA16F (RGBA8 without FloatWorld),
+  D24S8, one sample: a world of another kind has its pipelines made at the draw as before (`make_late`), and the plugin
+  logs each ("pipelines made at a draw"). A new pipeline goes in its renderer's `make_pipelines`: charinject_test and
+  zoneinject_test fail when a draw had to make one. World FX's own pipelines (grass_render.cpp) and the surroundings'
+  two small ones are still made at the draw.
+- `src/motion/ground.cpp`: a thread that reads a zone's collision for the character motion; no D3D12 call. Below normal,
+  joined on the game's thread in `stop()` (motion turned off, the plugin's unload), so raised above normal first, as
+  memwatch's and the pack streamer's: without that, with every core busy, the join took seconds and more
+  (ground_test, "the processors busy").
 - `src/host/shadermeter.hpp`: how far all of those and World FX's are, for the bar (`draw_loading`, src/plugin/main.cpp).
 - `src/d3d8/compile.cpp:1-10, 316-324`: our d3d8.dll keeps every shader key met in `keys.bin` and compiles missing
   ones on up to 4 below-normal worker threads at device creation (`src/d3d8/device.cpp:233`). A shipped cache covers
@@ -183,7 +198,7 @@ Shader and PSO creation:
   pins the DLL (`FreeLibraryAndExitThread`). Since step 4d that includes the built-in shaders at attach when the cache
   hasn't them (the first start after a release): `renderer::init(..., shaders_now = false)` takes them from the cache
   or leaves the renderer not `ready()` till `check_shaders` hands them over at a present (polled at every present).
-  Nothing draws and no zone's files are read till then; `worldfx_drawing()` stays 0, so the game keeps its own water
+  Nothing draws and no zone's files are read till then; `worldfx::drawing()` stays 0, so the game keeps its own water
   and weather meanwhile.
 - `src/d3d8/device_draw.cpp:759-818`: our d3d8.dll makes PSOs lazily at the draw that needs one, keyed by state, and
   times each (`lf.pso_ms`, `lf.psos`; PerfLog=1 reports them). No `CachedPSO` or pipeline library is used anywhere:
@@ -212,6 +227,11 @@ Present:
 - **2026-12-30, 36 s of frozen title screen at the first start of a new build.** The cache is empty then, and the zone's
   two lit pixel shaders had grown to 11 s and more each, one after the other on the game thread, after the characters'.
   Fix: `shaderwarm.hpp` (compiled ahead on threads, the renderers made after), and a progress bar.
+- **2026-12-30 23:10, 5 s of frozen game in play (v0.70).** One frame took over a second, so the light split
+  (src/zone/light_split.hpp, wanted only while World FX took it in the last second) was off for the next: the zone, the
+  blades and the characters all drew with pipelines without it, never used before and made there and then, 4 s of the
+  driver's. Fix: every pipeline made ahead (`pipewarm.hpp`), and a long frame no longer turns the split off. A variant
+  chosen by a clock is one no test had drawn: list every variant, don't wait for the draw to find it.
 - **2026-11-02 01:31, deadlock with GPU-based validation on (not a GPU hang).** Game thread: `on_frame_mark` ->
   `worldfx::on_world_end` holding `g.mutex` -> grass draw -> SetGraphicsRootSignature -> waits on the debug layer's
   lock. AMD FSR presenter thread: DXGI Present (holding the debug layer's lock) -> DXGI's own list Reset -> our
@@ -223,7 +243,8 @@ Present:
 - **2026-10-26, 0.36 mesh shadows: a device call made under the hooks' mutex deadlocked with the debug layer.** Fix:
   the zone shadow got a mutex of its own (memory: hifixi-mesh-shadows).
 - Lesson from all three: the debug layer makes lock inversions that a release run hides. Test threading changes with the
-  debug layer and GBV on (`zoneinject_test` with `HIFIXI_GBV=1`).
+  debug layer and GBV on (`zoneinject_test` with `HIFIXI_GBV=1`; since the shaders grew, the 32-bit test runs out of
+  memory part of the way through, v0.70 too: what it says up to there still counts).
 
 ## Sources
 

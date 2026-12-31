@@ -37,9 +37,6 @@
 #include <string>
 #include <vector>
 
-extern "C" int __cdecl worldfx_setting(const char *key, char *out, uint32_t size);
-extern "C" void __cdecl worldfx_weather(const uint32_t *words, uint32_t count);
-
 namespace
 {
 	int failures = 0;
@@ -181,8 +178,8 @@ namespace
 
 	std::string saved(const char *key)
 	{
-		char out[64] = "";
-		return worldfx_setting(key, out, sizeof(out)) == 1 ? std::string(out) : std::string("(none)");
+		std::string out;
+		return hifi::backend::setting(key, out) ? out : std::string("(none)");
 	}
 }
 
@@ -251,7 +248,7 @@ int main()
 		check(value("GrassDistance") == 80.0f && value("SunShadows") == 0.5f && value("AOStrength") == 0.0f && value("Sky") == 1.0f,
 			"the old setup's values in use");
 		check(read_all(reshade_ini) == old_ini, "ReShade.ini as it was");
-		check(saved("GrassTuft") == "12" && saved("LampGlow") == "(none)", "worldfx_setting: what's set, and nothing for what isn't");
+		check(saved("GrassTuft") == "12" && saved("LampGlow") == "(none)", "setting: what's set, and nothing for what isn't");
 	}
 	// HiFi XI's own options (what hifps and drawcull did): taken from the addons' settings once, in their own sections
 	{
@@ -382,7 +379,7 @@ int main()
 		words[1] = grass::weather_name("fine");
 		words[3] = 0x3F800000u; // (change 1.0)
 		words[7] = 4;           // (the weather object read)
-		worldfx_weather(words, grass::kWeatherWords);
+		worldfx::set_weather(words, grass::kWeatherWords);
 		grass::look::weather_fx real, x;
 		grass::weather w;
 		worldfx::weather_look_now(real, &w);

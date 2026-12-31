@@ -12,6 +12,7 @@
 
 #include "../src/pack/pack.hpp"
 #include "../src/bake/dat.hpp"
+#include "settings_stubs.hpp"
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -53,8 +54,6 @@ namespace
 // (HiFi XI's options and World FX's settings: not looked at)
 extern "C" int __cdecl hifixi_option(const char *, const char *, char *, uint32_t) { return 0; }
 extern "C" void __cdecl hifixi_set_option(const char *, const char *, const char *) {}
-extern "C" int __cdecl worldfx_setting(const char *, char *, uint32_t) { return 0; }
-extern "C" const char *__cdecl worldfx_folder() { return ""; }
 
 int main()
 {

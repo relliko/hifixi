@@ -105,6 +105,11 @@ namespace hifi::bake::collision
 			r.why = "no MZB in the zone DAT";
 			return false;
 		}
+		return open_mzb(rd, r);
+	}
+
+	bool open_mzb(reader &rd, result &r)
+	{
 		const uint8_t *first = nullptr, *second = nullptr;
 		if (!key_tables(first, second))
 		{

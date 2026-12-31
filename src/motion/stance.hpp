@@ -1,0 +1,46 @@
+#pragma once
+
+// The armed stance: a body standing and moving out of a fight as the game has it in one (/hifi weapon;
+// docs/character-motion.md). The game's own motions, from the player's own files: a race's sets for one weapon or two
+// have a stance (btl0, btl1) and the upper body of every walk and run (run1, wlk1, ...), frame for frame beside the
+// unarmed ones, whose legs they share. No game or graphics code but the bones.
+
+#include "solver.hpp"
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace hifi::motion
+{
+	// One motion (type 0x2B): each bone's turn, shift from its rest and scale, `frames` intervals long
+	struct clip
+	{
+		uint32_t frames = 0;
+		std::vector<uint8_t> bones;  // (from the root on)
+		std::vector<float> values;   // 10 a frame, x y z w, x y z and x y z; a bone's frames together
+		explicit operator bool() const { return !bones.empty(); }
+	};
+	bool read_clip(const uint8_t *data, size_t size, uint32_t skeleton_bones, clip &out);
+
+	enum class gait : uint8_t { run, walk, left, right, back, count }; // (run, wlk, mvl, mvr, mvb)
+
+	struct armed_set
+	{
+		clip legs, body;                      // standing: btl0, btl1
+		clip going[size_t(gait::count)];      // run1, wlk1, mvl1, mvr1, mvb1
+	};
+	// The set out of a motion file's bytes. False: no stance in it
+	bool read_armed(const std::vector<uint8_t> &dat, uint32_t skeleton_bones, armed_set &out);
+	// The file of a body's set for a weapon's type (its item's info byte 3), with a second weapon or not; 0: none
+	uint32_t armed_file(const body &b, int type, bool two);
+
+	struct armed
+	{
+		float amount = 0.0f;                  // 0: the pose as it is; 1: all of the armed one
+		float moving = 0.0f;                  // 0 stands, 1 goes
+		gait how = gait::run;
+		float stand_phase = 0.0f, going_phase = 0.0f; // frames into the unarmed motions playing
+	};
+	// The bones as the game posed them unarmed, armed. root: the matrix the body was posed with (rows x, y, z, place)
+	void arm(const skeleton &sk, const armed_set &set, const armed &how, const float *root, bone *bones);
+}

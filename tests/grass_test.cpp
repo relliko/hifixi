@@ -3711,6 +3711,8 @@ int main(int argc, char **argv)
 		check(read_sea && sheets == 1 && sea.blade_count() == 6 && sea.stride == 8 && sea.blades[3] == 200.0f && !read_none && none_why == "no file for this zone",
 			"the sea file read (SEA1: one sheet, six corners), none for a zone without one");
 		draw_stats st = {};
+		int open = 0; // (the open sea below: 1 its surface without the fade into the horizon, 2 with it)
+		const float horizon[3] = { 0.2f, 0.5f, 0.9f };
 		auto frame = [&](const camera &c, bool sea_on) {
 			barrier(g.list, world, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
 			g.list->ClearRenderTargetView(world_rtv, plain, 0, nullptr);
@@ -3727,6 +3729,15 @@ int main(int argc, char **argv)
 			l2.time = 3.0f;
 			l2.sea = sea_on;
 			l2.sea_distance = 1500.0f;
+			if (open != 0)
+			{
+				l2.sea_distance = hifi::open_sea::kDrawn;
+				l2.open_sea = open == 2;
+				l2.fog_known = true;
+				l2.dome.on = false;
+				l2.haze = false;
+				std::memcpy(l2.fog, horizon, sizeof(horizon));
+			}
 			st = r.draw(g.list, t, c, l2, error);
 			barrier(g.list, world, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_SOURCE);
 			return g.read(world, 4);
@@ -3891,6 +3902,86 @@ int main(int argc, char **argv)
 		check(n_far > 2000 && far_drawn > n_far * 9 / 10 && far_without == 0, "the sea drawn past 300 yalms (nothing there without it)");
 		check(n_far_patch > 300 && far_patch_vs_sea < 0.5 * far_faded_vs_sea, "baked water 262 to 292 yalms off drawn whole as the sea around it (not faded out)");
 		check(sea_off_changed == 0, "WaterSea off: as without a sea");
+		// Jeuno's open sea (docs/jeuno-sea.md): made for its three districts alone, flat at the game's height, out to the
+		// horizon; looked at level from 30 yalms up, it ends in the horizon's colour, and near it's as without the fade
+		{
+			blade_file made, other;
+			bool flat = true, reaches = false, zones = !make_open_sea(243, other) && other.blades.empty() && !make_open_sea(100, other);
+			for (const auto &s : hifi::open_sea::kZones)
+			{
+				zones = zones && make_open_sea(s.zone, made) && made.zone == s.zone && made.stride == 8 && made.blade_count() % 3 == 0;
+				for (size_t k = 0; k < made.blades.size(); k += 8)
+				{
+					flat = flat && made.blades[k + 4] == s.y && made.blades[k + 1] == s.y + 30.0f;
+					const bool rim = std::hypot(made.blades[k] - s.x, made.blades[k + 2] - s.z) > 18990.0f;
+					flat = flat && made.blades[k + 5] == (rim ? hifi::open_sea::kRim : 8.0f);
+					reaches = reaches || rim;
+				}
+			}
+			check(zones && flat && reaches, "the open sea made for Upper, Lower and Port Jeuno alone: flat at the game's height, out to 19,000 yalms");
+			for (size_t k = 0; k < made.blades.size(); k += 8)
+			{
+				made.blades[k + 1] = level + 30.0f;
+				made.blades[k + 4] = level;
+			}
+			const vec3 sea_eye = { at.x, level - 30.0f, at.z };
+			camera level_cam;
+			look_at(sea_eye, { sea_eye.x + 100.0f, sea_eye.y + 0.01f, sea_eye.z }, { 0.0f, -1.0f, 0.0f }, level_cam.view);
+			std::memcpy(level_cam.proj, cam.proj, sizeof(level_cam.proj));
+			r.unload_water();
+			const bool up_open = r.upload_sea(made, up_why);
+			open = 1;
+			const std::vector<uint8_t> bare = frame(level_cam, true);
+			open = 2;
+			const std::vector<uint8_t> faded = frame(level_cam, true);
+			const draw_stats st_open = st;
+			open = 0;
+			r.unload_sea();
+			uint32_t near_n = 0, far_n = 0;
+			int near_most = 0, far_most = 0;
+			for (UINT y = 0; y < H; ++y)
+				for (UINT x = 0; x < W; ++x)
+				{
+					float dx, dz, along;
+					if (!on_water(level_cam, sea_eye, x, y, dx, dz, along))
+						continue;
+					const size_t i = (size_t(y) * W + x) * 4;
+					if (along < 60.0f)
+					{
+						near_n++;
+						near_most = std::max(near_most, differs(faded, bare, i));
+					}
+					else if (along > 7000.0f && along < 16000.0f)
+					{
+						far_n++;
+						for (int k = 0; k < 3; ++k)
+							far_most = std::max(far_most, std::abs(int(faded[i + k]) - int(horizon[k] * 255.0f + 0.5f)));
+					}
+				}
+			std::printf("  open sea: %u pixels within 60 yalms at most %d off the sea without its fade; %u from 7,000 to 16,000 at most %d of 255 off the horizon's "
+				"colour; %u corners drawn\n", near_n, near_most, far_n, far_most, st_open.sea_corners);
+			check(up_open && st_open.sea_corners == made.blade_count(), "the open sea drawn");
+			// (up to the horizon itself: in every column none of the first rows under it still the bare clear)
+			uint32_t gaps = 0;
+			for (UINT x = 0; x < W; ++x)
+			{
+				float dx, dz, along;
+				UINT first = 0;
+				while (first < H && !on_water(level_cam, sea_eye, x, first, dx, dz, along))
+					first++;
+				for (UINT y = first; y < std::min(first + 4, H); ++y)
+				{
+					const size_t i = (size_t(y) * W + x) * 4;
+					int off_by = 0;
+					for (int k = 0; k < 3; ++k)
+						off_by = std::max(off_by, std::abs(int(faded[i + k]) - int(plain[k] * 255.0f + 0.5f)));
+					gaps += off_by <= 3 ? 1 : 0;
+				}
+			}
+			check(gaps == 0, ("the sea up to the horizon itself: nothing of the bare clear between it and the sky (" + std::to_string(gaps) + " pixels)").c_str());
+			check(near_n > 500 && near_most <= 9, "near, the open sea as without its fade");
+			check(far_n > 50 && far_most <= 6, "at the horizon it's the sky's colour there: no line");
+		}
 		check(g.report_messages() == 0, "no debug-layer errors (sea)");
 	}
 

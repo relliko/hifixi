@@ -518,12 +518,6 @@ namespace hifi::ui
 				x.text_colored = [](const float rgba[4], const char *s) { g_now->text_colored(rgba, s); };
 				x.text_disabled = [](const char *s) { g_now->text_disabled(s); };
 				x.text_wrapped = [](const char *s) { g_now->text_wrapped(s); };
-				x.checkbox = [](const char *label, bool *v) { return g_now->checkbox(label, v); };
-				x.slider_float = [](const char *label, float *v, float low, float high, const char *format) { return g_now->slider_float(label, v, low, high, format); };
-				x.slider_int = [](const char *label, int *v, int low, int high) { return g_now->slider_int(label, v, low, high); };
-				x.color_edit3 = [](const char *label, float rgb[3]) { return g_now->color_edit3(label, rgb); };
-				x.button = [](const char *label) { return g_now->button(label); };
-				x.header = [](const char *, bool) { return true; };
 				return x;
 			}();
 			worldfx::draw_status(u);

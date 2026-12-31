@@ -93,6 +93,9 @@ namespace hifi::game::fxdraw
 		constexpr const char *kD3mDraw = "568BF18B860401000085C074688B86FC000000"; // 040BA0: push colour at +0x58, call 002D80 at +0x27
 		constexpr const char *kD3aDraw = "8B810401000085C0741E85C074048B00EB0233C0518B0D????????68????????518BC8E8"; // 03EB30
 		constexpr const char *kTrailCallback = "8B4C240485C97405E903000000C3"; // 01C930 (-> 01C940)
+		// 081550: an entity reference's actor (a trail's owner, at its +0x34): mov eax, [index x 4 + the entity table] (+0xC)
+		constexpr const char *kActorOfReference = "83EC0C568BF18B46048B0485????????85C074688B8820010000C1E909F6C10174158B50788B4E083BD1750B8B80A0000000";
+		constexpr intptr_t kEntityTable = 0xC;
 		constexpr const char *kRingDraw = "83EC40535556578BF98A87B401000084C0"; // 0565A0
 		constexpr const char *kMorphDraw = "538BD98B83FC00000085C074048B00EB0233C08A88DE000000"; // 03FBB0
 		// 03F130 (CMoVuAnmElem): movsx esi, byte [ecx + 352218] (+0xCB), call 0473F0 (+0x1DF), mov [VA 0490BF34], edi
@@ -185,7 +188,7 @@ namespace hifi::game::fxdraw
 		{
 			// The sites
 			uintptr_t setup_call = 0, setup = 0, flush_call = 0, walk = 0, entry_site = 0, element_cb = 0, element_draw = 0, d3m_draw = 0;
-			uintptr_t draw_matrix = 0, weather = 0, fog_env = 0, d3a_draw = 0, trail_cb = 0, ring_draw = 0, mmb_draw = 0, morph_draw = 0;
+			uintptr_t draw_matrix = 0, weather = 0, fog_env = 0, d3a_draw = 0, trail_cb = 0, entities = 0, ring_draw = 0, mmb_draw = 0, morph_draw = 0;
 			uintptr_t colour = 0, gfx = 0, renderer = 0, camera = 0, env = 0, math = 0;
 			uintptr_t frame_of = 0, attach = 0, fix = 0, light1 = 0, lights2 = 0, lights2_default = 0, ambient = 0, material = 0; // (0 any: lit elements the game's)
 			uintptr_t vuanm_draw = 0, vu_walk = 0, vu_callback = 0, vu_table = 0, vu_attach = 0, vu_cursor = 0; // (03F130's; 0 any: VuAnm the game's)
@@ -2247,6 +2250,79 @@ namespace hifi::game::fxdraw
 			return true;
 		}
 
+		// The weapon trails moved with the corrected hand (set_hand_move; docs/character-motion.md): how much each sample is
+		// moved, set when it's new and kept while the ring has it. A sample can't be told by its place: the game shortens the
+		// blade of all of them every frame (01C260). The new ones are those the ring's head has gone on by.
+		struct trail_moves
+		{
+			uintptr_t trail = 0;
+			uint32_t owner = 0, seq = 0; // (its reference's id; the flush it was last drawn in)
+			int32_t head = 0, taken = 0; // (+0x14A8; +0x14A0, how much of the swing's record has been put in)
+			float time = 0.0f;           // (+0x14B8, how long it has played: only ever more, but for another swing's)
+			bool moved[80] = {};
+			float rows[80][12] = {};
+		};
+		constexpr uint32_t kMostTrails = 32, kTrailGap = 8; // (flushes not drawn in after which its samples count as new)
+		trail_moves g_trails[kMostTrails];
+		bool (*g_hand_move)(uintptr_t actor, float rows[12]) = nullptr;
+
+		// A trail's owner's actor, as 081550 finds it by the reference at +0x34 (its index +4, its id +8); 0: not there
+		uintptr_t trail_actor(uintptr_t t)
+		{
+			__try
+			{
+				const uint32_t index = at<uint32_t>(t + 0x38), id = at<uint32_t>(t + 0x3C);
+				if (g.entities == 0 || index >= 2304)
+					return 0;
+				const uint32_t entity = at<uint32_t>(g.entities + 4 * index);
+				if (!pointer(entity) || (at<uint32_t>(entity + 0x120) & 1u << 9) == 0 || at<uint32_t>(entity + 0x78) != id)
+					return 0;
+				return at<uint32_t>(entity + 0xA0);
+			}
+			__except (EXCEPTION_EXECUTE_HANDLER)
+			{
+				return 0;
+			}
+		}
+
+		// The moves of a trail's samples, its new ones given the hand's of now; null: none to be made
+		const trail_moves *moves_of(uintptr_t t, int32_t head, int32_t count)
+		{
+			if (g_hand_move == nullptr)
+				return nullptr;
+			const uint32_t owner = at<uint32_t>(t + 0x3C);
+			const int32_t taken = at<int32_t>(t + 0x14A0);
+			const float time = at<float>(t + 0x14B8);
+			trail_moves *m = nullptr, *oldest = &g_trails[0];
+			for (trail_moves &o : g_trails)
+			{
+				if (o.trail == t)
+					m = &o;
+				if (g.seq - o.seq > g.seq - oldest->seq)
+					oldest = &o;
+			}
+			int32_t fresh = count;
+			if (m == nullptr)
+				m = oldest;
+			else if (m->owner == owner && time >= m->time && taken >= m->taken && g.seq - m->seq <= kTrailGap)
+				fresh = std::min(count, (head - m->head + 80) % 80);
+			m->trail = t, m->owner = owner, m->seq = g.seq, m->head = head, m->taken = taken, m->time = time;
+			if (fresh > 0)
+			{
+				float rows[12];
+				const uintptr_t actor = trail_actor(t);
+				const bool moved = actor != 0 && g_hand_move(actor, rows);
+				for (int32_t k = 0; k < fresh; ++k)
+				{
+					const int32_t i = (head - 1 - k + 80) % 80;
+					m->moved[i] = moved;
+					if (moved)
+						std::memcpy(m->rows[i], rows, sizeof(rows));
+				}
+			}
+			return m;
+		}
+
 		// A weapon trail (CYyAfterImage, its flush callback 01C930 -> 01C940) into the frame; false: the game's. Its
 		// ring of 80 samples (head +0x14A8, count +0x14AC): tip +0x40[i], base +0x540[i] (x y z w, the world's), colour
 		// A +0xA40[i] and B +0xF40[i] (r g b a floats, 0..255, truncated into a D3DCOLOR). From the newest back: +0x151C 0
@@ -2275,6 +2351,7 @@ namespace hifi::game::fxdraw
 				const auto b = [&](uintptr_t o) { return uint32_t(int32_t(at<float>(c + o))); };
 				return b(0xC) << 24 | b(0) << 16 | b(4) << 8 | b(8);
 			};
+			const trail_moves *const moves = moves_of(t, head, count);
 			fx::vertex strip[2][160];
 			for (int32_t k = 0, i = head - 1; k < count; ++k, --i)
 			{
@@ -2285,6 +2362,13 @@ namespace hifi::game::fxdraw
 				float pt[3], pb[3], mid[3];
 				std::memcpy(pt, reinterpret_cast<const void *>(tip), 12);
 				std::memcpy(pb, reinterpret_cast<const void *>(base), 12);
+				if (moves != nullptr && moves->moved[i])
+					for (float *const p : { pt, pb })
+					{
+						const float *const m = moves->rows[i], x = p[0], y = p[1], z = p[2];
+						for (int c = 0; c < 3; ++c)
+							p[c] = x * m[c] + y * m[3 + c] + z * m[6 + c] + m[9 + c];
+					}
 				for (int c = 0; c < 3; ++c)
 					mid[c] = (pt[c] + pb[c]) * 0.5f;
 				const auto put = [](fx::vertex &v, const float *p, uint32_t col) {
@@ -2919,6 +3003,8 @@ namespace hifi::game::fxdraw
 		n.d3m_draw = d3m;
 		n.d3a_draw = find(kD3aDraw);
 		n.trail_cb = find(kTrailCallback);
+		if (const uintptr_t of = find(kActorOfReference); of != 0)
+			n.entities = word(of + kEntityTable);
 		n.ring_draw = find(kRingDraw);
 		n.morph_draw = find(kMorphDraw);
 		{
@@ -3250,6 +3336,7 @@ namespace hifi::game::fxdraw
 		s.fog_env = g.fog_env;
 		s.d3a_draw = g.d3a_draw;
 		s.trail_cb = g.trail_cb;
+		s.entities = g.entities;
 		s.ring_draw = g.ring_draw;
 		s.mmb_draw = g.mmb_draw;
 		s.morph_draw = g.morph_draw;
@@ -3287,6 +3374,11 @@ namespace hifi::game::fxdraw
 		s.math = g.math;
 		s.code = g.in ? g.code : 0;
 		return s;
+	}
+
+	void set_hand_move(bool (*move)(uintptr_t, float[12]))
+	{
+		g_hand_move = move;
 	}
 
 	void set_sink(void (*sink)(uint32_t, uint32_t))

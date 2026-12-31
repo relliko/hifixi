@@ -15,7 +15,7 @@
  * The weather's records still light, fog and draw the zone. The routine also keeps the last 32 weather elements it saw
  * whose folder it found (seen()), in either mode.
  *
- * World FX says what it draws of its own (worldfx_weather_drawn, read at every update): all of the weather
+ * World FX says what it draws of its own (worldfx::weather_drawn, read at every update): all of the weather
  * (kWeatherFxAll: all mode, since its own sky and clouds would otherwise sit under the game's and the game's weather
  * effects spoil its shadow maps), else its rain (the list's rain entries) and its snow (the snow's). Hidden while
  * HiFi XI leaves the game's weather out (its HideGameRain setting, with World FX drawing); put back on unload.
@@ -340,7 +340,7 @@ namespace hifi::game::gamerain
 	void update(uint32_t zone)
 	{
 		// (asked every time: World FX knows its zone, its weather and its settings, and they change under us)
-		const uint32_t drawn = worldfx_weather_drawn();
+		const uint32_t drawn = worldfx::weather_drawn();
 		std::string why;
 		bool all = false, rain = false, snow = false;
 		if (!g.off)

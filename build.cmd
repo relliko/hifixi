@@ -37,7 +37,7 @@ if not exist build mkdir build
 if not exist build\obj mkdir build\obj
 if not exist build\test mkdir build\test
 
-rem The render engine (src\render), as the World FX add-on builds it
+rem The render engine (src\render)
 call "%~dp0build_engine.cmd" build\engine || exit /b 1
 rem Frame generation (src\framegen: AMD's FidelityFX SDK, its shaders compiled with the Windows SDK's DXC)
 call "%~dp0build_framegen.cmd" build\framegen || exit /b 1
@@ -52,6 +52,10 @@ rem The native zone renderer (src\zone): each zone's data on the GPU (the plugin
 set "ZONE=src\zone\zone_gpu.cpp src\zone\native.cpp src\zone\frame.cpp src\zone\draw.cpp src\zone\inject.cpp src\zone\zoneshadow.cpp src\game\zonedraw.cpp src\zone\actordata.cpp src\game\modelactor.cpp"
 rem The native character renderer (src\chars, src\game\charslot): the plugin alone
 set "CHARS=src\game\charslot.cpp src\chars\marks.cpp src\game\charmodel.cpp src\chars\charframe.cpp src\chars\cache.cpp src\chars\os2.cpp src\chars\tex.cpp"
+rem (the character motion: docs\character-motion.md; MOTION_BAKE: what its ground needs of BAKE, for the tests without it)
+set "MOTION=src\game\motionfeed.cpp src\motion\skeleton.cpp src\motion\bodies.cpp src\motion\solver.cpp src\motion\stance.cpp src\motion\ground.cpp"
+set "MOTION_BAKE=src\bake\collision.cpp src\bake\dat.cpp src\bake\dat_core.cpp"
+set "CHARS=%CHARS% %MOTION%"
 rem (its drawing on dgVoodoo's lists, with the engine's list_state: the plugin and the tests that draw)
 set "CHARS_DRAW=src\chars\chardraw.cpp src\chars\charinject.cpp src\chars\chartest.cpp"
 rem The world upscaled to the screen (src\upscale: AMD FSR 1's headers in src\upscale\fsr1, FSR 2 in src\upscale\fsr2, both
@@ -170,7 +174,7 @@ rem 023290 through the model stub on both dumps, against tests\cloth_oracle.py, 
 rem build\cloth_test.exe build\test\cloth_oracle.bin
 python tests\cloth_oracle.py build\test\cloth_oracle.bin || exit /b 1
 cl /nologo /MP /std:c++20 /O2 /MT /EHa /W4 /permissive- /utf-8 /DWIN32_LEAN_AND_MEAN /DNOMINMAX /DNDEBUG ^
-  tests\cloth_test.cpp %CHARS% src\game\game.cpp /Fo"build\test\\" /Fe"build\cloth_test.exe" /link /NOLOGO user32.lib d3d12.lib dxgi.lib || exit /b 1
+  tests\cloth_test.cpp %CHARS% %MOTION_BAKE% src\game\game.cpp /Fo"build\test\\" /Fe"build\cloth_test.exe" /link /NOLOGO user32.lib d3d12.lib dxgi.lib || exit /b 1
 echo Built build\cloth_test.exe
 rem ... and drawn (WARP, debug layer): the banner's cloth as the oracle steps it, the overlay and cloak passes, the scene's
 rem copy at the see-through marker: build\actors_draw_test.exe build\test\cloth_oracle.bin
@@ -245,7 +249,7 @@ for %%t in (glows gamewater gamerain drawcull gamedraw zoneslot jitter) do (
 )
 rem The character passes' slot markers on both dumps, and their reading on the Direct3D 12 side: build\charslot_test.exe
 cl /nologo /MP /std:c++20 /O2 /MT /EHa /W4 /permissive- /utf-8 /DWIN32_LEAN_AND_MEAN /DNOMINMAX /DNDEBUG ^
-  tests\charslot_test.cpp %CHARS% src\game\game.cpp /Fo"build\test\\" /Fe"build\charslot_test.exe" /link /NOLOGO user32.lib d3d12.lib dxgi.lib || exit /b 1
+  tests\charslot_test.cpp %CHARS% %MOTION_BAKE% src\game\game.cpp /Fo"build\test\\" /Fe"build\charslot_test.exe" /link /NOLOGO user32.lib d3d12.lib dxgi.lib || exit /b 1
 echo Built build\charslot_test.exe
 rem The characters' data: the Os2 and texture decoders against research\ffxi-re\tools\chars.py and chartex.py
 rem (build\chars_data_test.exe build\test\chars_oracle.txt), and each model recorded at the game's model draw on both
@@ -255,8 +259,10 @@ cl /nologo /MP /std:c++20 /O2 /MT /EHa /W4 /permissive- /utf-8 /DWIN32_LEAN_AND_
   tests\chars_data_test.cpp src\chars\os2.cpp src\chars\tex.cpp /Fo"build\test\\" /Fe"build\chars_data_test.exe" /link /NOLOGO || exit /b 1
 echo Built build\chars_data_test.exe
 cl /nologo /MP /std:c++20 /O2 /MT /EHa /W4 /permissive- /utf-8 /DWIN32_LEAN_AND_MEAN /DNOMINMAX /DNDEBUG ^
-  tests\charmodel_test.cpp %CHARS% src\game\game.cpp /Fo"build\test\\" /Fe"build\charmodel_test.exe" /link /NOLOGO user32.lib d3d12.lib dxgi.lib || exit /b 1
+  tests\charmodel_test.cpp %CHARS% %MOTION_BAKE% src\game\game.cpp /Fo"build\test\\" /Fe"build\charmodel_test.exe" /link /NOLOGO user32.lib d3d12.lib dxgi.lib || exit /b 1
 echo Built build\charmodel_test.exe
+rem The character motion (docs\character-motion.md): the solver, the zones' ground, the game side; the player for the demo page
+call "%~dp0tools\build_tests.cmd" motion motionplay ground motionfeed || exit /b 1
 rem The cache's batches (decoded only as far as the next batch, real upload bytes, an entry too big, the detail maps, the
 rem descriptor pairs behind the GPU) with made-up textures, on WARP: build\charcache_test.exe
 cl /nologo /MP /std:c++20 /O2 /MT /EHa /W4 /permissive- /utf-8 /DWIN32_LEAN_AND_MEAN /DNOMINMAX /DNDEBUG ^

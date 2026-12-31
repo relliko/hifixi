@@ -63,12 +63,14 @@
 #include <d3d12.h>
 #include "charframe.hpp"
 #include "shine.hpp"
+#include "../host/pipewarm.hpp"
 #include <cstdint>
 #include <string>
 #include <unordered_map>
 
 namespace hifi::chars
 {
+	constexpr DXGI_FORMAT kMotionFormat = DXGI_FORMAT_R16G16B16A16_FLOAT; // (the motion target's)
 	struct char_target
 	{
 		D3D12_CPU_DESCRIPTOR_HANDLE rtv = {}, dsv = {};
@@ -127,6 +129,8 @@ namespace hifi::chars
 		bool init(ID3D12Device *device, std::string &why);
 		bool ready() const { return _root != nullptr; }
 		void release();
+		// Every pipeline it draws with into a world of these formats (after init, before its first draw; pipewarm.hpp)
+		void make_pipelines(const pipewarm::formats &world);
 
 		// The frame's opaque models HiFi XI draws (kNative), each with its meshes ready, into the target. The
 		// constants go into the upload ring's slot for the frame's seq.
@@ -154,6 +158,8 @@ namespace hifi::chars
 		// The extra passes of models [from, to) (opaque: overlays; one see-through model: its overlay and cloak), RT 0 alone
 		void draw_passes(ID3D12GraphicsCommandList *list, const char_target &t, const frame &f, uint32_t from, uint32_t to, D3D12_GPU_DESCRIPTOR_HANDLE scene, char_stats &st);
 		ID3D12PipelineState *pipeline(const char_target &t, int kind);
+		static uint64_t pipeline_key(const char_target &t, int kind);
+		void describe(const char_target &t, int kind, D3D12_GRAPHICS_PIPELINE_STATE_DESC &d) const;
 
 		ID3D12Device *_device = nullptr;
 		ID3D12RootSignature *_root = nullptr;
@@ -188,6 +194,7 @@ namespace hifi::chars
 
 		bool init(ID3D12Device *device, std::string &why);
 		void release();
+		void make_pipelines(const pipewarm::formats &world); // (as char_renderer's)
 		// The model's aura over `world` (its rtv in the state RENDER_TARGET), from T (t_srv, single-sampled, readable by a
 		// pixel shader) in `heap`; its 256 x 256 target's view goes into `slot` (cpu, gpu: a descriptor of that heap).
 		// False when nothing was drawn (no aura, a multisampled world, what it needs not made); the list's targets,
@@ -197,6 +204,8 @@ namespace hifi::chars
 
 	private:
 		ID3D12PipelineState *pipeline(DXGI_FORMAT format, int kind);
+		static uint64_t pipeline_key(DXGI_FORMAT format, int kind) { return uint64_t(format) | uint64_t(kind) << 32; }
+		void describe(DXGI_FORMAT format, int kind, D3D12_GRAPHICS_PIPELINE_STATE_DESC &d) const;
 
 		ID3D12Device *_device = nullptr;
 		ID3D12RootSignature *_root = nullptr;

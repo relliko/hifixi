@@ -24,8 +24,9 @@
 // up, marked where the blade was lit from the block.
 //
 // Cleared to 0 by the first native pass after World FX last took it (take): one frame's at a time, as dgVoodoo
-// records one frame after another on its one thread. Written only while World FX asks for it (take in the last second)
-// and the world has one sample. Header only: the zone's and the characters' injections and main.cpp share it.
+// records one frame after another on its one thread. Written only while World FX asks for it (take in the last second,
+// or since it was last written) and the world has one sample. Header only: the zone's and the characters' injections and
+// main.cpp share it.
 #include <windows.h>
 #include <d3d12.h>
 #include <atomic>
@@ -39,6 +40,8 @@ namespace hifi::light
 	constexpr DXGI_FORMAT kFormat = DXGI_FORMAT_R32_UINT;
 	// (between passes: what World FX's copy reads it from)
 	constexpr D3D12_RESOURCE_STATES kRead = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+	// (by the clock alone, one frame longer than this turned the split off for the next: every pass then drew with
+	// pipelines it hadn't used before, made there and then, 2026-12-30. So: also while World FX took the last one)
 	constexpr ULONGLONG kWantedMs = 1000;
 
 	// The word in HLSL, put before the native passes' shaders (grass.hlsl light_at reads it)
@@ -162,7 +165,12 @@ float light_share(float3 lit, float3 without_sun)
 			return false;
 		const D3D12_RESOURCE_DESC rd = world_rt->GetDesc();
 		std::lock_guard<std::mutex> lock(g.mutex);
-		if (g.asked_at == 0 || GetTickCount64() - g.asked_at > kWantedMs || rd.SampleDesc.Count != 1 || !texture_for(device, rd.Width, rd.Height))
+		const ULONGLONG now = GetTickCount64();
+		if (g.asked_at == 0 || (now - g.asked_at > kWantedMs && g.written) || rd.SampleDesc.Count != 1)
+			return false;
+		if (now - g.asked_at > kWantedMs)
+			g.asked_at = now; // (taken, then a long frame: the frame's other passes draw it too)
+		if (!texture_for(device, rd.Width, rd.Height))
 			return false;
 		transition(list, g.texture, g.now, D3D12_RESOURCE_STATE_RENDER_TARGET);
 		g.now = D3D12_RESOURCE_STATE_RENDER_TARGET;

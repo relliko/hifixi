@@ -22,6 +22,7 @@
 #include "../src/game/gamerain.hpp"
 #include "../src/game/gamewater.hpp"
 #include "game_dump.hpp"
+#include "../src/backend/backend.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -52,7 +53,7 @@ namespace
 		std::vector<uint32_t> weather;
 		uint32_t weather_calls = 0;
 		uint32_t moon = 0, moon_calls = 0;
-		uint32_t zone = 0, in = 0, zone_calls = 0; // (worldfx_zone)
+		uint32_t zone = 0, in = 0, zone_calls = 0; // (worldfx::set_zone)
 		uint32_t glow_calls = 0;
 		uintptr_t vis_original = 0;
 		uint32_t vis_on = 0;
@@ -60,65 +61,78 @@ namespace
 	sent g_sent;
 	std::map<std::string, std::string> g_settings;
 	std::string g_folder;
-	uint32_t g_casting = 0; // (World FX casting characters' shadows, as worldfx_casts_characters says)
-	uint32_t g_drawing = 1; // (World FX drawing into the game's world, as worldfx_drawing says)
+	uint32_t g_casting = 0; // (World FX casting characters' shadows, as worldfx::casts_characters says)
+	uint32_t g_drawing = 1; // (World FX drawing into the game's world, as worldfx::drawing says)
 }
 
-extern "C"
+namespace worldfx
 {
-	void __cdecl worldfx_grass_actors2(const float *xyzr, const uint32_t *flags, uint32_t count)
+	void set_actors(const float *xyzr, const uint32_t *flags, uint32_t count)
 	{
 		g_sent.actors.assign(xyzr, xyzr + count * 4);
 		g_sent.fighting.assign(flags, flags + count);
 		g_sent.actor_calls++;
 	}
-	void __cdecl worldfx_grass_cut(const float *swaths, uint32_t count) { g_sent.cuts.assign(swaths, swaths + count * 7); }
-	void __cdecl worldfx_lamps(const uint32_t *words, uint32_t count)
+	void add_cuts(const float *swaths, uint32_t count) { g_sent.cuts.assign(swaths, swaths + count * 7); }
+	void set_lamps(const uint32_t *words, uint32_t count)
 	{
 		g_sent.lamps.assign(words, words + count * 10);
 		g_sent.lamp_calls++;
 	}
-	void __cdecl worldfx_glows(const uint32_t *, uint32_t) { g_sent.glow_calls++; }
-	void __cdecl worldfx_weather(const uint32_t *words, uint32_t count)
+	void set_glows(const uint32_t *, uint32_t) { g_sent.glow_calls++; }
+	void set_weather(const uint32_t *words, uint32_t count)
 	{
 		g_sent.weather.assign(words, words + count);
 		g_sent.weather_calls++;
 	}
-	void __cdecl worldfx_moon(uint32_t clock)
+	void set_moon_clock(uint32_t clock)
 	{
 		g_sent.moon = clock;
 		g_sent.moon_calls++;
 	}
-	void __cdecl worldfx_zone(uint32_t zone, uint32_t in_game)
+	void set_zone(uint32_t zone, uint32_t in_game)
 	{
 		g_sent.zone = zone;
 		g_sent.in = in_game;
 		g_sent.zone_calls++;
 	}
 	// (each kind's entry: a stand-in address)
-	uintptr_t __cdecl worldfx_vis_entry(uint32_t kind) { return 0x31000000u + kind * 0x10; }
-	void __cdecl worldfx_vis_setup(uintptr_t original, uint32_t on)
+	uintptr_t vis_entry_for(uint32_t kind) { return 0x31000000u + kind * 0x10; }
+	void vis_setup(uintptr_t original, uint32_t on)
 	{
 		if (original != 0)
 			g_sent.vis_original = original;
 		g_sent.vis_on = on;
 	}
-	void __cdecl worldfx_vis_stats(uint32_t out[12]) { std::memset(out, 0, 12 * 4); }
-	int __cdecl worldfx_setting(const char *key, char *out, uint32_t size)
+	void vis_stats(uint32_t out[12]) { std::memset(out, 0, 12 * 4); }
+	uint32_t casts_characters() { return g_casting; }
+	uint32_t drawing() { return g_drawing; }
+	// (all of the weather World FX's own: the routing is what's checked here, gamerain_test checks what follows from it)
+	uint32_t weather_drawn() { return hifi::game::kWeatherFxAll; }
+}
+
+extern "C"
+{
+	int __cdecl hifixi_option(const char *, const char *, char *, uint32_t) { return 0; }
+	void __cdecl hifixi_set_option(const char *, const char *, const char *) {}
+}
+
+namespace hifi::backend
+{
+	bool setting(const char *key, std::string &value)
 	{
 		const auto it = g_settings.find(key);
 		if (it == g_settings.end())
-			return 0;
-		std::snprintf(out, size, "%s", it->second.c_str());
-		return 1;
+			return false;
+		value = it->second;
+		return true;
 	}
-	const char *__cdecl worldfx_folder() { return g_folder.c_str(); }
-	uint32_t __cdecl worldfx_casts_characters() { return g_casting; }
-	uint32_t __cdecl worldfx_drawing() { return g_drawing; }
-	// (all of the weather World FX's own: the routing is what's checked here, gamerain_test checks what follows from it)
-	uint32_t __cdecl worldfx_weather_drawn() { return hifi::game::kWeatherFxAll; }
-	int __cdecl hifixi_option(const char *, const char *, char *, uint32_t) { return 0; }
-	void __cdecl hifixi_set_option(const char *, const char *, const char *) {}
+	const std::wstring &folder()
+	{
+		static std::wstring wide;
+		wide.assign(g_folder.begin(), g_folder.end());
+		return wide;
+	}
 }
 
 namespace

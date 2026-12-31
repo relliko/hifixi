@@ -37,9 +37,10 @@
  *   /hifi enspell [auto|off|fire|ice|wind|earth|thunder|water|light|dark]   the en-spell effect on your blades,
  *                  HiFi XI's own (src/chars chardraw; [chars] enspell): auto = the element of the en-spell on you
  *                  (Enfire .. Endark, the IIs too); off; or one element always (to look at it)
- *   /hifi nativechars [perpixel|detail|shine [on|off]]   HiFi XI drawing the characters in the game's place (src/chars;
+ *   /hifi nativechars [perpixel|detail|shine|motion [on|off]]   HiFi XI drawing the characters in the game's place (src/chars;
  *                  [chars] perpixel its per-pixel lighting, [chars] detail the detail maps); the game draws any model
  *                  whose data isn't up yet, and for good one with a texture that couldn't be read
+ *   /hifi weapon [on|off]   your weapon carried drawn out of a fight, on your screen only (docs/character-motion.md)
  *   /hifi textures [status|on|off|compare|reload]   the texture pack (src/pack; docs/texture-pack-plan.md,
  *                  docs/texture-pack/zones.md, characters.md): scenery and characters (characters at once, scenery at the
  *                  next area); on or off ([textures] pack, saved; on also for a session after a GPU
@@ -61,6 +62,7 @@
 #include "../bake/runner.hpp"
 #include "../game/drawcull.hpp"
 #include "../game/feed.hpp"
+#include "../game/fxdraw.hpp"
 #include "../game/gamedraw.hpp"
 #include "../game/glows.hpp"
 #include "../game/hifps/exp.hpp"
@@ -70,6 +72,7 @@
 #include "../game/jitter.hpp"
 #include "../game/charslot.hpp" // (native characters)
 #include "../chars/marks.hpp"    // (native characters)
+#include "../game/motionfeed.hpp"
 #include "../game/charmodel.hpp"  // (native characters)
 #include "../chars/cache.hpp"     // (native characters)
 #include "../chars/charframe.hpp"     // (native characters)
@@ -397,6 +400,7 @@ class hifixi final : public IPlugin
 	bool m_zone_casters_set = false; // (the zone's sun shadow cascades handed to World FX: worldfx::set_zone_casters)
 	bool m_charslot_refused = false; // (native characters: likewise the character slots)
 	bool m_chardata_refused = false; // (native characters: likewise the model draw's stub)
+	uint32_t m_late_pipelines = 0; // (note_late_pipelines: how many the log has)
 	bool m_nativechars_refused = false; // (native characters: likewise their renderer)
 	uint32_t m_textures_failed = 0; // (native characters: the textures that couldn't be read, as the log last said)
 	double m_textures_failed_at = -1e9;
@@ -497,6 +501,7 @@ class hifixi final : public IPlugin
 		say(hifi::game::zoneslot::status());
 		say(hifi::game::charslot::status()); // (native characters)
 		say(hifi::game::charmodel::status());
+		say(hifi::game::motionfeed::status());
 		for (const std::string &line : hifi::chars::cache::status())
 			say(line);
 		for (const std::string &line : hifi::chars::inject::status())
@@ -767,6 +772,39 @@ class hifixi final : public IPlugin
 		hifi::game::charmodel::set_enspell(actor, element);
 	}
 
+	// (native characters) Your own actor, for the character motion: always adjusted ([chars] motion,
+	// docs/character-motion.md), and the motion on or off as the option says
+	void follow_motion()
+	{
+		uintptr_t actor = 0;
+		if (g_core != nullptr)
+			if (const uint32_t me = g_core->GetMemoryManager()->GetParty()->GetMemberTargetIndex(0); me != 0)
+				actor = g_core->GetMemoryManager()->GetEntity()->GetActorPointer(me);
+		hifi::game::motionfeed::set_player(actor);
+		hifi::game::fxdraw::set_hand_move(hifi::game::motionfeed::hand_move); // (the weapon trails follow the corrected hand)
+		hifi::game::motionfeed::set_on(hifi::game::charmodel::in() && hifi::game::option_on("chars", "motion", hifi::chars::options::kMotionByDefault));
+	}
+
+	// What the native renderers' pipelines are made ahead for: the world as our d3d8.dll makes it (one sample unless the
+	// game's own settings ask for more; those are made at their first draw then), and a line in the log for each that was
+	// made at a draw all the same
+	static hifi::pipewarm::formats world_formats()
+	{
+		hifi::pipewarm::formats f;
+		f.world = worldfx::float_world() ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_R8G8B8A8_UNORM;
+		return f;
+	}
+	void note_late_pipelines()
+	{
+		const uint32_t n = hifi::pipewarm::late().made.load(std::memory_order_relaxed);
+		if (n == m_late_pipelines)
+			return;
+		m_late_pipelines = n;
+		char line[160];
+		std::snprintf(line, sizeof(line), "HiFi XI: %u pipelines made at a draw so far, not ahead (the longest %u ms)", n, hifi::pipewarm::late().longest_ms.load(std::memory_order_relaxed));
+		hifi::backend::log(0, line);
+	}
+
 	// (native characters) HiFi XI's own character draw (its renderer made for the game's device first), its per-pixel
 	// option; and whether models are left to it now: their data recorded, the renderer ready, and the characters' end
 	// markers coming through (no more than 8 behind those sent)
@@ -777,7 +815,7 @@ class hifixi final : public IPlugin
 		ID3D12Device *const device = worldfx::attached();
 		if (want && hifi::shaderwarm::ready() && !m_nativechars_refused && device != nullptr && !hifi::chars::inject::ready())
 		{
-			if (!hifi::chars::inject::prepare(device, why))
+			if (hifi::chars::inject::prepare_ahead(device, world_formats(), why) == hifi::pipewarm::state::failed)
 			{
 				m_nativechars_refused = true; // (not tried again: the game draws its characters itself)
 				hifi::backend::log(1, ("HiFi XI: the native character renderer not made: " + why).c_str());
@@ -802,6 +840,7 @@ class hifixi final : public IPlugin
 			hifi::chars::inject::set_lamps(nullptr, 0);
 		}
 		follow_shine();
+		follow_motion();
 		// (their sun shadows from their meshes: World FX calls for them in its shading pass, once its renderer is up)
 		if (!m_casters_set && hifi::chars::inject::ready())
 		{
@@ -874,6 +913,10 @@ class hifixi final : public IPlugin
 	// charslot's listener: the walk's begin and end to the character models' recording and the model actors'
 	static void char_slot(uint32_t kind, uint32_t seq, uintptr_t actor)
 	{
+		// (the zone you're in at this frame's walk, for the ground under the characters' feet: none while zoning. Not the
+		// party's, which lags)
+		if (kind == 2)
+			hifi::game::motionfeed::set_zone(hifi::game::feed::in() ? hifi::game::feed::zone() : 0);
 		hifi::game::charmodel::on_slot(kind, seq, actor);
 		hifi::game::modelactor::on_slot(kind, seq, actor);
 	}
@@ -904,12 +947,14 @@ class hifixi final : public IPlugin
 		ID3D12Device *const device = worldfx::attached();
 		if (!hifi::game::zonedraw::in() && !m_native_refused && device != nullptr && hifi::game::zoneslot::in() && hifi::shaderwarm::ready())
 		{
-			if (!hifi::zone::inject::prepare(device, why) || !hifi::game::zonedraw::start(why))
+			const hifi::pipewarm::state made = hifi::zone::inject::prepare_ahead(device, world_formats(), why);
+			const bool waiting = made == hifi::pipewarm::state::waiting; // (on its thread: the game draws its zone meanwhile)
+			if (!waiting && (made == hifi::pipewarm::state::failed || !hifi::game::zonedraw::start(why)))
 			{
 				m_native_refused = true; // (not tried again: the game draws its zone itself)
 				hifi::backend::log(1, ("HiFi XI: the native zone draw not started: " + why).c_str());
 			}
-			else
+			else if (!waiting)
 				hifi::backend::log(0, "HiFi XI: the native zone draw in (17CBA8 through our stub; the renderer made)");
 		}
 		hifi::zone::inject::set_options(hifi::game::option_on("zone", "perpixel", hifi::zone::options::kPerPixelByDefault));
@@ -1052,7 +1097,7 @@ class hifixi final : public IPlugin
 		if (g_gui->Begin("##hifixi_loading", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_AlwaysAutoResize |
 				ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav))
 		{
-			g_gui->Text("HiFi XI is preparing its shaders: %u of %u", l.done, l.total);
+			g_gui->Text(l.pipelines ? "HiFi XI is preparing its shaders for your graphics card: %u of %u" : "HiFi XI is preparing its shaders: %u of %u", l.done, l.total);
 			char percent[16];
 			std::snprintf(percent, sizeof(percent), "%d%%", int(l.fraction * 100.0f));
 			g_gui->PushStyleColor(ImGuiCol_PlotHistogram, ImVec4(0.89f, 0.71f, 0.38f, 1.0f)); // (the menu's accent)
@@ -1158,6 +1203,8 @@ public:
 		hifi::game::charmodel::set_native(false);
 		if (!hifi::game::charmodel::stop(why))
 			ashita_log(1, ("the model draw's stub not taken out: " + why).c_str());
+		hifi::game::fxdraw::set_hand_move(nullptr);
+		hifi::game::motionfeed::stop(); // (its thread, which reads the zones' ground, ended)
 		hifi::chars::clear_frames();
 		hifi::chars::cache::stop();
 		hifi::game::charslot::set_wanted(false);
@@ -1274,6 +1321,20 @@ public:
 				: "Shine off.");
 			say(hifi::surroundings::status());
 		}
+		else if (arg == "weapon" || arg == "weapon on" || arg == "weapon off") // (docs/character-motion.md)
+		{
+			const bool out = arg == "weapon" ? !hifi::game::motionfeed::weapon() : arg == "weapon on";
+			hifi::game::motionfeed::set_weapon(out);
+			say(out ? "Weapon drawn, in its fighting stance: on your screen only, the game doesn't know (/hifi weapon puts it away)." : "Weapon put away.");
+		}
+		else if (arg == "nativechars motion" || arg == "nativechars motion on" || arg == "nativechars motion off") // (docs/character-motion.md)
+		{
+			const bool on = arg == "nativechars motion" ? !hifi::game::option_on("chars", "motion", hifi::chars::options::kMotionByDefault) : arg == "nativechars motion on";
+			hifi::game::set_option_on("chars", "motion", on);
+			follow_nativechars();
+			say(on ? "Character motion on: feet on the ground, weight in the body, heads that lead." : "Character motion off: the game's own.");
+			say(hifi::game::motionfeed::status());
+		}
 		else if (arg == "nativechars" || arg == "nativechars perpixel" || arg == "nativechars perpixel on" || arg == "nativechars perpixel off") // (native characters)
 		{
 			if (arg != "nativechars")
@@ -1343,7 +1404,7 @@ public:
 				say("HiFi XI's passes can't go in: " + why, true);
 		}
 		else
-			say("/hifi: the menu; /hifi status: what HiFi XI has seen; /hifi glows: the glows lighting the scene now; /hifi gpu: World FX's GPU time by section; /hifi gamedraw zone|chars [on|off]: the game's own drawing off (debug); /hifi zoneslot: the zone pass's markers; /hifi charslot: the character passes' markers; /hifi chardata: the characters' data on the GPU; /hifi nativechars [perpixel|detail|shine [on|off]]: HiFi XI drawing the characters; /hifi enspell [auto|off|<element>]: the en-spell effect on your blades; /hifi zonedata: each zone's data on the GPU; /hifi nativezone [perpixel on|off]: HiFi XI drawing the zone; /hifi weather <name>|off|flash: World FX's own weather forced (debug); /hifi textures [on|off|compare|reload|status]: the texture pack; /hifi reset: its counts again; /hifi off|on: its passes off or on again.");
+			say("/hifi: the menu; /hifi status: what HiFi XI has seen; /hifi glows: the glows lighting the scene now; /hifi gpu: World FX's GPU time by section; /hifi gamedraw zone|chars [on|off]: the game's own drawing off (debug); /hifi zoneslot: the zone pass's markers; /hifi charslot: the character passes' markers; /hifi chardata: the characters' data on the GPU; /hifi nativechars [perpixel|detail|shine|motion [on|off]]: HiFi XI drawing the characters; /hifi weapon [on|off]: your weapon carried drawn, on your screen only; /hifi enspell [auto|off|<element>]: the en-spell effect on your blades; /hifi zonedata: each zone's data on the GPU; /hifi nativezone [perpixel on|off]: HiFi XI drawing the zone; /hifi weather <name>|off|flash: World FX's own weather forced (debug); /hifi textures [on|off|compare|reload|status]: the texture pack; /hifi reset: its counts again; /hifi off|on: its passes off or on again.");
 		return true;
 	}
 
@@ -1414,6 +1475,7 @@ public:
 			follow_nativechars();
 			follow_enspell();
 			follow_native();
+			note_late_pipelines();
 			follow_modelactor();
 			follow_upscale();
 			follow_jitter();
@@ -1452,7 +1514,7 @@ public:
 				if (m.present != nullptr)
 					m.present(now, p.in_game);
 			// (only while World FX draws into the game's world: on another output its files would go unused)
-			if (const uint32_t zone = hifi::game::feed::zone(); zone != m_zone && worldfx_drawing() != 0)
+			if (const uint32_t zone = hifi::game::feed::zone(); zone != m_zone && worldfx::drawing() != 0)
 			{
 				m_zone = zone;
 				hifi::bake::runner::zone_entered(zone);

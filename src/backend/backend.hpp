@@ -39,6 +39,14 @@ namespace hifi::backend
 	// HiFi XI's settings file, and one of World FX's settings in it as text (false: not set)
 	const std::wstring &settings_file();
 	bool setting(const char *key, std::string &value);
+	// The same for World FX's core: one read as its kind (false, value untouched: not set; a safe start's costly ones read
+	// as off), and one changed
+	bool read_setting(const char *key, bool &value);
+	bool read_setting(const char *key, float &value);
+	bool read_setting(const char *key, int &value);
+	void write_setting(const char *key, bool value);
+	void write_setting(const char *key, float value);
+	void write_setting(const char *key, int value);
 	// A safe start: the GPU stopped last session, so World FX's costliest parts read as off for this one (not saved)
 	bool safe_start();
 	// Whether the d3d8.dll loaded is HiFi XI's own (its passes marked for us): the debug overlay's first line
@@ -51,7 +59,7 @@ namespace hifi::backend
 	// not set. set_option with value nullptr takes it out (its default again).
 	bool option(const char *section, const char *key, std::string &value);
 	void set_option(const char *section, const char *key, const char *value);
-	// For the menu's test: the settings alone (the core's port, this file), no passes; folder: where hifixi.log goes
+	// For the menu's test: the settings alone, no passes; folder: where hifixi.log goes
 	bool start_settings_only(const wchar_t *settings_file, const wchar_t *folder);
 	// A line into hifixi.log (and the plugin's sink, when set: level 0 info, 1 warning, 2 error)
 	void log(int level, const char *text);

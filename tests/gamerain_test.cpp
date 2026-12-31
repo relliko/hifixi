@@ -1,7 +1,7 @@
 /*
  * Offline test of the game's weather left out (src/game/gamerain.cpp, begun as the worldfx addon's /worldfx gamerain in
  * C++): each FFXiMain dump mapped at its own base (game_dump.hpp), the routine's memory from 0x30000000, what World FX
- * draws of the weather faked (worldfx_weather_drawn answers from a word here); World FX's settings and folder faked too,
+ * draws of the weather faked (worldfx::weather_drawn answers from a word here); World FX's settings and folder faked too,
  * only to show they're no longer looked at.
  *   - the pattern unique in the dump; 046070's "mov al, [ebp+17Ah]" (04609D) becoming a call to the routine and a nop
  *     and nothing else around it; the routine byte for byte as written out here for its memory at 0x30000000;
@@ -19,6 +19,7 @@
 
 #include "../src/game/gamerain.hpp"
 #include "game_dump.hpp"
+#include "../src/backend/backend.hpp"
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -39,7 +40,7 @@ namespace
 			passes++;
 	}
 
-	// What World FX draws of the weather (worldfx_weather_drawn), and its settings and folder: set here only to show
+	// What World FX draws of the weather (worldfx::weather_drawn), and its settings and folder: set here only to show
 	// they're no longer looked at
 	uint32_t drawn = 0;
 	std::map<std::string, std::string> settings;
@@ -475,29 +476,29 @@ namespace
 }
 
 // What World FX draws of the weather now: as the test sets it
-extern "C" uint32_t __cdecl worldfx_weather_drawn()
+uint32_t worldfx::weather_drawn()
 {
 	return drawn;
 }
 
-extern "C" int __cdecl worldfx_setting(const char *key, char *out, uint32_t size)
+bool hifi::backend::setting(const char *key, std::string &value)
 {
 	const auto v = settings.find(key != nullptr ? key : "");
-	if (v == settings.end() || out == nullptr || size == 0)
-		return 0;
-	const size_t n = v->second.size() < size - 1 ? v->second.size() : size - 1;
-	std::memcpy(out, v->second.data(), n);
-	out[n] = 0;
-	return 1;
+	if (v == settings.end())
+		return false;
+	value = v->second;
+	return true;
 }
 
 // (HiFi XI's own options: none set here, each its default)
 extern "C" int __cdecl hifixi_option(const char *, const char *, char *, uint32_t) { return 0; }
 extern "C" void __cdecl hifixi_set_option(const char *, const char *, const char *) {}
 
-extern "C" const char *__cdecl worldfx_folder()
+const std::wstring &hifi::backend::folder()
 {
-	return folder.c_str();
+	static std::wstring wide;
+	wide.assign(::folder.begin(), ::folder.end());
+	return wide;
 }
 
 int main()
