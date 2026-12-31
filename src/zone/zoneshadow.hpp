@@ -32,6 +32,16 @@ namespace hifi::zone
 {
 	class gpu_zone;
 
+	// What record_face lights and fogs by: toward the sun, its diffuse, the ambient, the fog's colour (each w unused),
+	// the fog's start and end (yalms), the point it's all seen from
+	struct face_light
+	{
+		float sun_dir[4], sun[4], ambient[4], fog[3], fog_start, centre[3], fog_end;
+	};
+	// The view of a cube map's side (Direct3D's order: +x -x +y -y +z -z) from centre, a quarter turn wide, as row vectors'
+	// world to clip: a direction looked up in the cube comes back to what stands that way
+	void cube_face(uint32_t face, const float centre[3], float near_plane, float far_plane, float world_to_clip[16]);
+
 	class zone_shadow
 	{
 	public:
@@ -54,6 +64,12 @@ namespace hifi::zone
 		uint32_t record(ID3D12GraphicsCommandList *list, gpu_zone &z, const float world_to_clip[16], D3D12_CPU_DESCRIPTOR_HANDLE dsv, uint32_t size, bool hole = false,
 			const float *ground = nullptr, D3D12_CPU_DESCRIPTOR_HANDLE rtv = {});
 		static constexpr DXGI_FORMAT kGroundFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;
+		// One side of the surroundings (docs/character-shine.md): the zone in colour seen through world_to_clip (cube_face's)
+		// into rtv (kGroundFormat, size square, cleared by the caller to what's behind it) and dsv (D32, cleared to 1): each
+		// surface lit as the zone pass lights one per pixel, the sun with its shadow and the lamps' glow from World FX's last
+		// block, fogged by the distance from the light's centre. Triangles drawn.
+		uint32_t record_face(ID3D12GraphicsCommandList *list, gpu_zone &z, const float world_to_clip[16], D3D12_CPU_DESCRIPTOR_HANDLE rtv,
+			D3D12_CPU_DESCRIPTOR_HANDLE dsv, uint32_t size, const face_light &light);
 
 		// The moving layer. note_pass: the objects of the last pass drawn that are this map's (zone_index: 0 the zone, 1
 		// the second map), for the plants' sways and the doors' live matrices; record_movers: the movers seen through
@@ -79,12 +95,19 @@ namespace hifi::zone
 		// The groups' pieces drawn: places and list the root SRVs t2 and t3 read, place_count their places
 		uint32_t draw_groups(ID3D12GraphicsCommandList *list, gpu_zone &z, const float world_to_clip[16], D3D12_CPU_DESCRIPTOR_HANDLE dsv, uint32_t size,
 			D3D12_GPU_VIRTUAL_ADDRESS places, D3D12_GPU_VIRTUAL_ADDRESS visible, uint32_t place_count, const std::vector<group> &groups,
-			const float *ground = nullptr, D3D12_CPU_DESCRIPTOR_HANDLE rtv = {});
+			const float *ground = nullptr, D3D12_CPU_DESCRIPTOR_HANDLE rtv = {}, const face_light *face = nullptr);
+		uint32_t record_any(ID3D12GraphicsCommandList *list, gpu_zone &z, const float world_to_clip[16], D3D12_CPU_DESCRIPTOR_HANDLE dsv, uint32_t size, bool hole,
+			const float *ground, D3D12_CPU_DESCRIPTOR_HANDLE rtv, const face_light *face);
 		bool is_mover(uint32_t model) const;
 		ID3D12Device *_device = nullptr;
 		ID3D12RootSignature *_root = nullptr;
 		ID3D12PipelineState *_pso = nullptr;
 		ID3D12PipelineState *_ground_pso = nullptr; // (the ground map's)
+		ID3D12PipelineState *_face_pso = nullptr;   // (record_face's)
+		// (record_face's block of the sun's shadows and lamps: kRingSlots of them, upload heap, mapped)
+		ID3D12Resource *_blocks = nullptr;
+		uint8_t *_blocks_mapped = nullptr;
+		uint32_t _block_slot = 0;
 		// The visible lists: a ring of kRingSlots x kMaxVisible uints (upload heap, mapped), each record's list from the next
 		// free place; the records made
 		ID3D12Resource *_ring = nullptr;

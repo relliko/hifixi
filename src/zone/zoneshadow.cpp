@@ -1,23 +1,28 @@
 /*
  * The zone's sun shadow casters from the native zone data (zoneshadow.hpp). One root signature:
- *   0  22 constants b0  world_to_clip (16), the piece's first index, alpha tested, the list's start, and the counts
+ *   0  44 constants b0  world_to_clip (16), the piece's first index, alpha tested, the list's start, and the counts
  *                       every read is clamped below (indices, vertices, placements)
  *   1  SRV t0  the zone's vertices (48 bytes)   2  SRV t1  its indices (32-bit, absolute)
  *   3  SRV t2  the placements (64 bytes: three rows, the translation, how far along the sway vectors, 3 spare)
  *   4  SRV t3  the visible list (uints)
  *   5  table t4  the piece's texture (alpha tested pieces only)
+ *   6  CBV b2, 7  SRV t6  the sun's shadows and the lamps (sun_shadows.hpp's block and its buffer): record_face only
  *   s0  linear, wrapping (as the zone pass)
  */
 
 #include <windows.h>
 #include <d3dcompiler.h>
 #include "zoneshadow.hpp"
+#include "hemi_spec.hpp"
+#include "light_split.hpp"
 #include "zone_gpu.hpp"
+#include "../host/retire.hpp"
 #include "../host/shadercache.hpp"
 #include "../render/sun_shadows.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <string>
 #include <tuple>
 
 namespace hifi::zone
@@ -42,6 +47,8 @@ cbuffer draw_constants : register(b0)
 	float4 sun_dir;
 	float4 sun;
 	float4 ambient;
+	float4 fog;    // (record_face's: the fog's colour, w its start)
+	float4 centre; // (... the point it's seen from, w the fog's end)
 };
 struct vertex { float3 pos; float3 normal; uint colour; float2 uv; float3 sway; };
 struct place { float3 r0; float3 r1; float3 r2; float3 t; float sway; float3 spare; };
@@ -118,6 +125,47 @@ float4 ps_ground(v2g i) : SV_Target
 	const float3 lit = saturate(i.vcol.rgb * (ambient.rgb + sun.rgb * max(0.0, dot(n, sun_dir.xyz))));
 	return float4(saturate(t.rgb * lit * 2.0), i.y);
 }
+
+// One side of the surroundings (zone_shadow::record_face): whichever way it faces, lit from the side it's seen from
+struct v2f
+{
+	float4 pos : SV_Position;
+	float2 uv : TEXCOORD0;
+	float4 vcol : COLOR0;
+	float3 n : TEXCOORD1;
+	float3 world : TEXCOORD2;
+};
+v2f vs_face(uint vid : SV_VertexID, uint iid : SV_InstanceID)
+{
+	const vertex v = vertices[min(indices[min(first_index + vid, index_count - 1)], vertex_count - 1)];
+	const place p = places[min(visible[list_start + iid], place_count - 1)];
+	const float3 o = v.pos + v.sway * p.sway;
+	v2f r;
+	r.world = o.x * p.r0 + o.y * p.r1 + o.z * p.r2 + p.t;
+	r.pos = mul(float4(r.world, 1), world_to_clip);
+	r.uv = v.uv;
+	const uint c = v.colour;
+	r.vcol = float4((c >> 16) & 255, (c >> 8) & 255, c & 255, c >> 24) / 255.0;
+	r.n = v.normal.x * p.r0 + v.normal.y * p.r1 + v.normal.z * p.r2;
+	return r;
+}
+float4 ps_face(v2f i) : SV_Target
+{
+	const float4 t = colour_map.Sample(wrap, i.uv);
+	if (tested != 0 && saturate(4 * t.a * i.vcol.a) <= 96.0 / 255.0)
+		discard;
+	const float3 to = centre.xyz - i.world;
+	float3 n = dot(i.n, i.n) > 1e-12 ? normalize(i.n) : float3(0, -1, 0);
+	n = dot(n, to) < 0 ? -n : n;
+	// (the ambient as the zone pass has it per pixel: draw.cpp's kSkyBelow, kSkyAbove, kSkyTint)
+	const float3 light = hemi_ambient(ambient.rgb, n, 0.7, 1.1, 0.2, fog.rgb, sun.rgb) + sun.rgb * (max(0.0, dot(n, sun_dir.xyz)) * ss_sun_seen(i.world, n, 0.0));
+	const float3 lit = saturate(i.vcol.rgb * light);
+	float3 c = 2 * t.rgb * lit;
+	[branch] if (sl_on())
+		c += sl_lit(sl_glow(i.world, n, n, false), c, 2 * t.rgb * i.vcol.rgb, lit);
+	const float f = saturate((centre.w - length(to)) / max(centre.w - fog.w, 1e-3));
+	return float4(saturate(lerp(fog.rgb, c, f)), 1);
+}
 )";
 
 		constexpr uint32_t kRingSlots = 16;
@@ -126,7 +174,7 @@ float4 ps_ground(v2g i) : SV_Target
 		constexpr uint32_t kMaxMovers = 4096;   // (a frame's: the plants and door parts within the casters' map)
 		constexpr uint32_t kPlaceFloats = 16;
 		constexpr UINT64 kMoverSlot = UINT64(kMaxMovers) * (kPlaceFloats * 4 + 4);
-		constexpr UINT kConstants = 36; // (22 the casters', 2 to align, 12 the ground map's light)
+		constexpr UINT kConstants = 44; // (22 the casters', 2 to align, 12 the ground map's light, 8 more record_face's)
 
 		// A placement's key for finding it again from a pass's object: its model and its translation to a sixteenth
 		uint64_t place_key(uint32_t model, const float t[3])
@@ -167,6 +215,11 @@ float4 ps_ground(v2g i) : SV_Target
 		_old.clear();
 		drop(_pso);
 		drop(_ground_pso);
+		drop(_face_pso);
+		if (_blocks != nullptr && _blocks_mapped != nullptr)
+			_blocks->Unmap(0, nullptr);
+		_blocks_mapped = nullptr;
+		drop(_blocks);
 		drop(_root);
 		_zone = nullptr;
 		_boxes.clear();
@@ -187,10 +240,11 @@ float4 ps_ground(v2g i) : SV_Target
 			why = "d3dcompiler_47.dll isn't there";
 			return false;
 		}
-		ID3DBlob *vs = nullptr, *ps = nullptr, *vs_ground = nullptr, *ps_ground = nullptr, *errors = nullptr;
+		ID3DBlob *vs = nullptr, *ps = nullptr, *vs_ground = nullptr, *ps_ground = nullptr, *vs_face = nullptr, *ps_face = nullptr, *errors = nullptr;
+		const std::string source = std::string(light::kHlsl) + light::kHemiSpecHlsl + sun::hlsl("t6") + kShader;
 		for (auto [entry, target, out] : { std::tuple<const char *, const char *, ID3DBlob **> { "vs", "vs_5_0", &vs }, { "ps", "ps_5_0", &ps },
-				 { "vs_ground", "vs_5_0", &vs_ground }, { "ps_ground", "ps_5_0", &ps_ground } })
-			if (FAILED(hifi::shadercache::compile(compile, kShader, std::strlen(kShader), "hifixi_zone_shadow", nullptr, nullptr, entry, target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, out, &errors)))
+				 { "vs_ground", "vs_5_0", &vs_ground }, { "ps_ground", "ps_5_0", &ps_ground }, { "vs_face", "vs_5_0", &vs_face }, { "ps_face", "ps_5_0", &ps_face } })
+			if (FAILED(hifi::shadercache::compile(compile, source.data(), source.size(), "hifixi_zone_shadow", nullptr, nullptr, entry, target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, out, &errors)))
 			{
 				why = std::string("the zone's shadow shader didn't compile: ") + (errors != nullptr ? static_cast<const char *>(errors->GetBufferPointer()) : "?");
 				if (errors != nullptr)
@@ -198,11 +252,13 @@ float4 ps_ground(v2g i) : SV_Target
 				drop(vs);
 				drop(ps);
 				drop(vs_ground);
+				drop(ps_ground);
+				drop(vs_face);
 				release();
 				return false;
 			}
 		D3D12_DESCRIPTOR_RANGE range = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 4 };
-		D3D12_ROOT_PARAMETER p[6] = {};
+		D3D12_ROOT_PARAMETER p[8] = {};
 		p[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
 		p[0].Constants.Num32BitValues = kConstants;
 		for (UINT i = 0; i < 4; ++i)
@@ -214,11 +270,17 @@ float4 ps_ground(v2g i) : SV_Target
 		p[5].DescriptorTable.NumDescriptorRanges = 1;
 		p[5].DescriptorTable.pDescriptorRanges = &range;
 		p[5].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+		p[6].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
+		p[6].Descriptor.ShaderRegister = 2;
+		p[6].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+		p[7].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+		p[7].Descriptor.ShaderRegister = 6;
+		p[7].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 		D3D12_STATIC_SAMPLER_DESC s = {};
 		s.Filter = D3D12_FILTER_MIN_MAG_LINEAR_MIP_POINT;
 		s.AddressU = s.AddressV = s.AddressW = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
 		s.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-		const D3D12_ROOT_SIGNATURE_DESC rd = { 6, p, 1, &s, D3D12_ROOT_SIGNATURE_FLAG_NONE };
+		const D3D12_ROOT_SIGNATURE_DESC rd = { 8, p, 1, &s, D3D12_ROOT_SIGNATURE_FLAG_NONE };
 		using serialize_fn = decltype(&D3D12SerializeRootSignature);
 		const auto serialize = reinterpret_cast<serialize_fn>(GetProcAddress(GetModuleHandleW(L"d3d12.dll"), "D3D12SerializeRootSignature"));
 		ID3DBlob *blob = nullptr;
@@ -253,11 +315,18 @@ float4 ps_ground(v2g i) : SV_Target
 			d.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
 			d.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_GREATER;
 			ok = ok && SUCCEEDED(device->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&_ground_pso)));
+			// (a side of the surroundings: the nearest surface, either side of it)
+			d.VS = { vs_face->GetBufferPointer(), vs_face->GetBufferSize() };
+			d.PS = { ps_face->GetBufferPointer(), ps_face->GetBufferSize() };
+			d.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_LESS;
+			ok = ok && SUCCEEDED(device->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&_face_pso)));
 		}
 		drop(vs);
 		drop(ps);
 		drop(vs_ground);
 		drop(ps_ground);
+		drop(vs_face);
+		drop(ps_face);
 		if (ok)
 		{
 			D3D12_HEAP_PROPERTIES hp = { D3D12_HEAP_TYPE_UPLOAD };
@@ -275,6 +344,9 @@ float4 ps_ground(v2g i) : SV_Target
 			bd.Width = kRingSlots * kMoverSlot;
 			ok = ok && SUCCEEDED(device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&_mover_ring))) &&
 				SUCCEEDED(_mover_ring->Map(0, &none, reinterpret_cast<void **>(&_mover_mapped)));
+			bd.Width = UINT64(kRingSlots) * sun::kBlockBytes;
+			ok = ok && SUCCEEDED(device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&_blocks))) &&
+				SUCCEEDED(_blocks->Map(0, &none, reinterpret_cast<void **>(&_blocks_mapped)));
 		}
 		if (!ok)
 		{
@@ -400,10 +472,46 @@ float4 ps_ground(v2g i) : SV_Target
 		return true;
 	}
 
+	void cube_face(uint32_t face, const float centre[3], float near_plane, float far_plane, float m[16])
+	{
+		// (each side's right, up and forward, as Direct3D lays a cube map's sides out)
+		static const float axes[6][3][3] = {
+			{ { 0, 0, -1 }, { 0, 1, 0 }, { 1, 0, 0 } }, { { 0, 0, 1 }, { 0, 1, 0 }, { -1, 0, 0 } }, { { 1, 0, 0 }, { 0, 0, -1 }, { 0, 1, 0 } },
+			{ { 1, 0, 0 }, { 0, 0, 1 }, { 0, -1, 0 } }, { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } }, { { -1, 0, 0 }, { 0, 1, 0 }, { 0, 0, -1 } } };
+		const float (&a)[3][3] = axes[std::min(face, 5u)];
+		const float k = far_plane / (far_plane - near_plane);
+		float along[3];
+		for (int c = 0; c < 3; ++c)
+			along[c] = -(centre[0] * a[c][0] + centre[1] * a[c][1] + centre[2] * a[c][2]);
+		for (int r = 0; r < 3; ++r)
+		{
+			m[r * 4 + 0] = a[0][r];
+			m[r * 4 + 1] = a[1][r];
+			m[r * 4 + 2] = a[2][r] * k;
+			m[r * 4 + 3] = a[2][r];
+		}
+		m[12] = along[0];
+		m[13] = along[1];
+		m[14] = along[2] * k - near_plane * k;
+		m[15] = along[2];
+	}
+
 	uint32_t zone_shadow::record(ID3D12GraphicsCommandList *list, gpu_zone &z, const float world_to_clip[16], D3D12_CPU_DESCRIPTOR_HANDLE dsv, uint32_t size, bool hole,
 		const float *ground, D3D12_CPU_DESCRIPTOR_HANDLE rtv)
 	{
-		if ((ground != nullptr ? _ground_pso : _pso) == nullptr || !z.ready() || !prepare_zone(z) || z.heap() == nullptr || z.vertices() == nullptr || z.indices() == nullptr)
+		return record_any(list, z, world_to_clip, dsv, size, hole, ground, rtv, nullptr);
+	}
+
+	uint32_t zone_shadow::record_face(ID3D12GraphicsCommandList *list, gpu_zone &z, const float world_to_clip[16], D3D12_CPU_DESCRIPTOR_HANDLE rtv,
+		D3D12_CPU_DESCRIPTOR_HANDLE dsv, uint32_t size, const face_light &light)
+	{
+		return record_any(list, z, world_to_clip, dsv, size, false, nullptr, rtv, &light);
+	}
+
+	uint32_t zone_shadow::record_any(ID3D12GraphicsCommandList *list, gpu_zone &z, const float world_to_clip[16], D3D12_CPU_DESCRIPTOR_HANDLE dsv, uint32_t size, bool hole,
+		const float *ground, D3D12_CPU_DESCRIPTOR_HANDLE rtv, const face_light *face)
+	{
+		if ((face != nullptr ? _face_pso : ground != nullptr ? _ground_pso : _pso) == nullptr || !z.ready() || !prepare_zone(z) || z.heap() == nullptr || z.vertices() == nullptr || z.indices() == nullptr)
 			return 0;
 		const zm::zone &d = z.data();
 		// The placements in the cascade: their boxes' corners through world_to_clip within x, y of -1..1 (a box all to
@@ -474,12 +582,12 @@ float4 ps_ground(v2g i) : SV_Target
 		if (ground != nullptr)
 			sun::set_ground_light(ground, ground + 4, ground + 8);
 		return draw_groups(list, z, world_to_clip, dsv, size, _places->GetGPUVirtualAddress(), _ring->GetGPUVirtualAddress() + UINT64(first) * 4,
-			uint32_t(d.placements.size()), groups, ground, rtv);
+			uint32_t(d.placements.size()), groups, ground, rtv, face);
 	}
 
 	uint32_t zone_shadow::draw_groups(ID3D12GraphicsCommandList *list, gpu_zone &z, const float world_to_clip[16], D3D12_CPU_DESCRIPTOR_HANDLE dsv, uint32_t size,
 		D3D12_GPU_VIRTUAL_ADDRESS places, D3D12_GPU_VIRTUAL_ADDRESS visible, uint32_t place_count, const std::vector<group> &groups, const float *ground,
-		D3D12_CPU_DESCRIPTOR_HANDLE rtv)
+		D3D12_CPU_DESCRIPTOR_HANDLE rtv, const face_light *face)
 	{
 		const zm::zone &d = z.data();
 		const D3D12_RESOURCE_DESC vd = z.vertices()->GetDesc(), id = z.indices()->GetDesc();
@@ -487,7 +595,7 @@ float4 ps_ground(v2g i) : SV_Target
 		if (vertex_count == 0 || index_count == 0 || place_count == 0)
 			return 0;
 		ID3D12DescriptorHeap *const heap = z.heap();
-		if (ground != nullptr)
+		if (ground != nullptr || face != nullptr)
 			list->OMSetRenderTargets(1, &rtv, FALSE, &dsv);
 		else
 			list->OMSetRenderTargets(0, nullptr, FALSE, &dsv);
@@ -497,7 +605,7 @@ float4 ps_ground(v2g i) : SV_Target
 		list->RSSetScissorRects(1, &sc);
 		list->SetDescriptorHeaps(1, &heap);
 		list->SetGraphicsRootSignature(_root);
-		list->SetPipelineState(ground != nullptr ? _ground_pso : _pso);
+		list->SetPipelineState(face != nullptr ? _face_pso : ground != nullptr ? _ground_pso : _pso);
 		list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 		list->SetGraphicsRootShaderResourceView(1, z.vertices()->GetGPUVirtualAddress());
 		list->SetGraphicsRootShaderResourceView(2, z.indices()->GetGPUVirtualAddress());
@@ -508,6 +616,20 @@ float4 ps_ground(v2g i) : SV_Target
 		list->SetGraphicsRoot32BitConstants(0, 3, counts, 19);
 		if (ground != nullptr)
 			list->SetGraphicsRoot32BitConstants(0, 12, ground, 24);
+		if (face != nullptr)
+		{
+			static_assert(sizeof(face_light) == 20 * 4);
+			list->SetGraphicsRoot32BitConstants(0, 20, face, 24);
+			// (World FX's last block, as the zone and character passes take it: its buffer held for this list)
+			sun::block block;
+			const bool have = sun::latest(_device, block);
+			const sun::gpu_block c = sun::constants_for(have, block, 0.0f);
+			const UINT64 at = UINT64(_block_slot++ % kRingSlots) * sun::kBlockBytes;
+			std::memcpy(_blocks_mapped + at, &c, sizeof(c));
+			list->SetGraphicsRootConstantBufferView(6, _blocks->GetGPUVirtualAddress() + at);
+			list->SetGraphicsRootShaderResourceView(7, have && block.buffer != nullptr ? block.buffer->GetGPUVirtualAddress() : _blocks->GetGPUVirtualAddress());
+			retire::later(block.buffer); // (nullptr: nothing)
+		}
 		// (a table must always be set: the white stand-in where nothing's tested)
 		D3D12_GPU_DESCRIPTOR_HANDLE bound = z.game_srv(zm::kNone);
 		list->SetGraphicsRootDescriptorTable(5, bound);
@@ -522,7 +644,7 @@ float4 ps_ground(v2g i) : SV_Target
 				const zm::piece &pc = d.pieces[m.first_piece + k];
 				if (pc.triangles == 0 || (pc.bits & zm::kBlended) != 0)
 					continue;
-				if (gr.tested != 0 || ground != nullptr) // (the ground map reads every piece's texture)
+				if (gr.tested != 0 || ground != nullptr || face != nullptr) // (these read every piece's texture)
 				{
 					const D3D12_GPU_DESCRIPTOR_HANDLE h = z.game_srv(pc.texture);
 					if (h.ptr != bound.ptr)
