@@ -12,6 +12,7 @@ namespace hifi::motion
 	{
 		uint8_t hip = 0, knee[2] = {}, knees = 0, ankle = 0, toe = 0; // knees: hinges, 2 or 1 (knee[0] alone then)
 		float length = 0.0f;                                          // hip to ankle, straight, unscaled
+		float least[2] = {}, most[2] = {};                            // how far each knee may be bent by us: radians from the rest pose
 	};
 
 	enum class part : uint8_t { tail, cloth, hair };
@@ -32,7 +33,6 @@ namespace hifi::motion
 		const char *name = "";
 		leg legs[2];                                     // attachment slots 9 and 8's
 		uint8_t chest = 0, neck = 0, head = 0;           // slots 7 and 3's, and the neck's child
-		float knee_max = 0.0f;                           // radians from the rest pose
 		chain chains[12];
 		uint32_t chain_count = 0;
 	};
