@@ -75,7 +75,7 @@ def run(item):
     return name, rc, (fails[0] if fails else (lines[-1] if lines else ''))
 
 
-WORKERS = max(4, min(16, (os.cpu_count() or 8) * 2 // 3)) # (each suite holds a processor or two: some left for the PC)
+WORKERS = max(4, min(12, (os.cpu_count() or 8) // 2)) # (each suite holds two processors or so: with 16 at once on 24, checks with a clock in them failed)
 results = {}
 with concurrent.futures.ThreadPoolExecutor(max_workers=WORKERS) as pool:
     for name, rc, last in pool.map(run, [r for r in runs if r[0] not in GPU]):
