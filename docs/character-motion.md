@@ -98,6 +98,11 @@ If anything is missing or a number isn't finite, the character is drawn exactly 
   demo's 25% and 39% are the Mithra's.
 - On a stop, each foot decides once: near its place it stays, otherwise it goes straight there. No extra settling steps.
   The stop is taken from the movement playing, as the game lets others glide on for a while after they stop walking.
+- **Turning on the spot** the feet step round after the body: once the turn is over each foot put down more than 20
+  degrees ago takes one small step to its place, one foot at a time; in a long turn every 50 degrees. Before, they stayed
+  up to 26 cm out for good, which left the legs crossed (Alex, 2026-12-31).
+- **After a tap of movement** (under 0.6 s) the feet close up under the body the same way, one step each at most. After a
+  real run the rule above holds.
 - The hips lower so both feet reach, between 42 cm down and 14 cm up for the Mithra, scaled by leg length for others.
 - On ground steeper than 25 degrees (all of it from 32) the hips go further down for a planted foot ahead of the body
   that its leg can't reach, and faster once the character stands. The demo had no ground that steep.

@@ -709,6 +709,177 @@ namespace
 		}
 	}
 
+	// Turned on the spot, standing: the feet step round after the body, one at a time and each once, and don't stay
+	// crossed under it (Alex, 2026-12-31). A turn too small to see leaves them where they are
+	void test_turns()
+	{
+		for (const want_body &w : kBodies)
+		{
+			mo::skeleton sk;
+			mo::body b;
+			recording r;
+			if (!load_body(w.name, sk, b) || !r.load(kRecordings + "in_" + w.name + "_look.bin"))
+				continue;
+			struct flat : mo::surface
+			{
+				float y0 = 0;
+				bool at(const float *, float &y, float n[3]) const override { y = y0, n[0] = n[2] = 0, n[1] = -1; return true; }
+			} ground;
+			ground.y0 = r.step(0)[2];
+			const float z = b.legs[0].length / 0.833885f;
+			const auto gap = [&](const std::vector<mo::bone> &p, float yaw) { // (the feet's, across the way it faces)
+				const float *m = p[b.legs[1].ankle].m, *n = p[b.legs[0].ankle].m;
+				return (m[9] - n[9]) * std::sin(yaw) + (m[11] - n[11]) * std::cos(yaw);
+			};
+			double off = 0, narrow = 1, last = 0, small = 0;
+			int steps = 0, together = 0;
+			for (const int degrees : { 10, -10, 30, -30, 45, -45, 60, -60, 75, -75, 90, -90, 135, 180 })
+				for (const float seconds : { 0.1f, 0.25f, 0.6f })
+				{
+					auto s = std::make_unique<mo::state>();
+					std::memset(s.get(), 0, sizeof(*s));
+					std::vector<mo::bone> pose(r.bones), out(r.bones), was;
+					const int turning = int(std::lround(seconds * 60));
+					float yaw = 0;
+					int begun[2] = {};
+					bool moves[2] = {};
+					for (int f = 0; f < 240; ++f)
+					{
+						if (f >= 60 && f < 60 + turning)
+							yaw += float(degrees) / 57.29578f / float(turning);
+						// (the pose of one moment: what the feet do is the solver's alone)
+						const float about[3] = { r.step(0)[1], r.step(0)[2], r.step(0)[3] };
+						for (uint32_t k = 0; k < r.bones; ++k)
+							pose[k] = turned_about(r.pose(0)[k], about, yaw);
+						mo::input in;
+						r.fill(0, in);
+						in.sk = &sk, in.b = &b, in.pose = pose.data(), in.ground = &ground;
+						in.yaw += yaw;
+						in.velocity[0] = in.velocity[1] = in.velocity[2] = 0;
+						in.moving = in.swing = in.swing_legs = 0, in.walks = 0, in.look = in.fighting = false;
+						in.dt = f ? 1.0 / 60 : 0.0;
+						was = out;
+						if (!mo::adjust(*s, in, mo::options(), out.data()))
+							out = pose;
+						for (int k = 0; k < 2 && f > 0; ++k)
+						{
+							const uint32_t a = b.legs[k].ankle;
+							const double v = std::hypot(out[a].m[9] - was[a].m[9], out[a].m[11] - was[a].m[11]) * 60;
+							begun[k] += s->foot[k].step > 0 && !moves[k];
+							moves[k] = s->foot[k].step > 0;
+							if (v > 0.1 * z && f >= 60 + turning)
+								last = std::max(last, (f - 60 - turning) / 60.0);
+						}
+						together += moves[0] && moves[1];
+					}
+					for (int k = 0; k < 2; ++k)
+					{
+						const uint32_t a = b.legs[k].ankle;
+						// (against how far from the middle it stands: 0.35 of that is the 20 degrees it may be left turned by; hardly out
+						// of its place it's left too)
+						const double d = std::hypot(out[a].m[9] - pose[a].m[9], out[a].m[11] - pose[a].m[11]);
+						const double part = d < 0.055 * z ? 0.0 : d / std::hypot(pose[a].m[9] - r.step(0)[1], pose[a].m[11] - r.step(0)[3]);
+						if (std::abs(degrees) == 10)
+							small = std::max(small, double(begun[k]));
+						else
+							off = std::max(off, part), steps = std::max(steps, begun[k]);
+					}
+					if (std::abs(degrees) != 10)
+						narrow = std::min<double>(narrow, gap(out, r.step(0)[4] + yaw) / gap(pose, r.step(0)[4] + yaw));
+				}
+			check(off < 0.4 && narrow > 0.7, std::string(w.name) + ", turned on the spot: its feet at rest " + num(off * 57.3, 0) + " degrees round from the game's at most, their gap " + num(narrow * 100, 0) + "% of the game's at least");
+			check(last < 0.9 && steps <= 2 && together == 0 && small == 0, "  still " + num(last, 2) + " s after the turn; " + std::to_string(steps) + " steps a foot at most, both in the air in " + std::to_string(together) + " frames; 10 degrees: " + num(small, 0) + " steps");
+		}
+	}
+
+	// A tap of the keys: a step or two with a turn in it. The feet come to rest under the body, each in one go, whatever
+	// the run was doing (after a real run a foot stays where it landed: test_stops)
+	void test_taps()
+	{
+		for (const want_body &w : kBodies)
+		{
+			mo::skeleton sk;
+			mo::body b;
+			recording stand, run;
+			if (!load_body(w.name, sk, b) || !stand.load(kRecordings + "in_" + w.name + "_look.bin") || !run.load(kRecordings + "in_" + w.name + "_run.bin"))
+				continue;
+			struct flat : mo::surface
+			{
+				float y0 = 0;
+				bool at(const float *, float &y, float n[3]) const override { y = y0, n[0] = n[2] = 0, n[1] = -1; return true; }
+			} ground;
+			ground.y0 = stand.step(0)[2];
+			const float z = b.legs[0].length / 0.833885f;
+			uint32_t full = 120;
+			while (full + 200 < run.steps && run.step(full)[8] < 0.99f)
+				full++;
+			// (a recorded pose stood at root, facing yaw)
+			const auto placed = [](const recording &r, uint32_t i, const float root[3], float yaw) {
+				std::vector<mo::bone> p(r.pose(i), r.pose(i) + r.bones);
+				const float *v = r.step(i), about[3] = { v[1], v[2], v[3] };
+				for (mo::bone &m : p)
+				{
+					m = turned_about(m, about, yaw - v[4]);
+					for (int k = 0; k < 3; ++k)
+						m.m[9 + k] += root[k] - about[k];
+				}
+				return p;
+			};
+			double off = 0, narrow = 9;
+			int again = 0, taps = 0;
+			double last = 0;
+			for (const float seconds : { 0.1f, 0.2f, 0.3f, 0.5f })
+				for (const int degrees : { -60, -30, 0, 30, 60 })
+					for (uint32_t phase = 0; phase < 80; phase += 10)
+					{
+						auto s = std::make_unique<mo::state>();
+						std::memset(s.get(), 0, sizeof(*s));
+						const int running = int(std::lround(seconds * 60));
+						float root[3] = { 0, ground.y0, 0 }, yaw = 0, moving = 0;
+						std::vector<mo::bone> pose, out(stand.bones), was;
+						bool moves[2] = {};
+						int begun[2] = {};
+						for (int f = 0; f < 210; ++f)
+						{
+							const bool runs = f >= 60 && f < 60 + running;
+							yaw += runs ? float(degrees) / 57.29578f / float(running) : 0.0f;
+							moving = std::clamp(moving + (runs ? 1.0f : -1.0f) * 3.75f / 60, 0.0f, 1.0f); // (the game's blend: 16 ticks)
+							mo::input in;
+							in.velocity[0] = runs ? 5 * std::cos(yaw) : 0.0f, in.velocity[2] = runs ? -5 * std::sin(yaw) : 0.0f;
+							root[0] += in.velocity[0] / 60, root[2] += in.velocity[2] / 60;
+							pose = placed(stand, 0, root, yaw);
+							const std::vector<mo::bone> q = placed(run, full + phase + uint32_t(f) * 2 % 80, root, yaw);
+							for (size_t k = 0; k < pose.size(); ++k)
+								for (int c = 0; c < 12; ++c)
+									pose[k].m[c] += (q[k].m[c] - pose[k].m[c]) * moving;
+							in.sk = &sk, in.b = &b, in.pose = pose.data(), in.ground = &ground;
+							std::memcpy(in.root, root, 12);
+							in.yaw = yaw, in.moving = moving, in.walks = runs ? 1 : 0, in.dt = f ? 1.0 / 60 : 0.0;
+							was = out;
+							if (!mo::adjust(*s, in, mo::options(), out.data()))
+								out = pose;
+							for (int k = 0; k < 2; ++k)
+							{
+								const uint32_t a = b.legs[k].ankle;
+								const bool after = f >= 60 + running; // (a step the run began itself isn't one of the stop's)
+								if (after && std::hypot(out[a].m[9] - was[a].m[9], out[a].m[11] - was[a].m[11]) * 60 > 0.1 * z)
+									last = std::max(last, (f - 60 - running) / 60.0);
+								begun[k] += after && s->foot[k].step > 0 && !moves[k];
+								moves[k] = s->foot[k].step > 0;
+							}
+						}
+						taps++, again = std::max({ again, begun[0], begun[1] });
+						const float *m = out[b.legs[1].ankle].m, *n = out[b.legs[0].ankle].m, *gm = pose[b.legs[1].ankle].m, *gn = pose[b.legs[0].ankle].m;
+						const auto gap = [&](const float *x, const float *y) { return (x[9] - y[9]) * std::sin(yaw) + (x[11] - y[11]) * std::cos(yaw); };
+						narrow = std::min<double>(narrow, gap(m, n) / gap(gm, gn));
+						off = std::max({ off, std::hypot(m[9] - gm[9], m[11] - gm[11]) / double(z), std::hypot(n[9] - gn[9], n[11] - gn[11]) / double(z) });
+					}
+			check(off < 0.1 && narrow > 0.7, std::string(w.name) + ", " + std::to_string(taps) + " taps: the feet at rest " + num(off * 100, 1) + " cm (of the Mithra's) from the game's at most, their gap " + num(narrow * 100, 0) + "% of the game's at least");
+			// (the run fading out, 0.27 s, then a quarter second for each foot in turn, and its landing)
+			check(again <= 1 && last < 1.05, "  still " + num(last, 2) + " s after it, " + std::to_string(again) + " step a foot at most");
+		}
+	}
+
 	// The game puts a character on each stair step at once; the body rides up along them instead, the feet on the steps
 	void test_steps()
 	{
@@ -899,19 +1070,24 @@ namespace
 	}
 }
 
-int main()
+// motion_test [names]: all of it, or the sections named (several of these may run side by side)
+int main(int argc, char **argv)
 {
-	test_bodies();
-	test_feet();
-	test_head_and_loose();
-	test_shaking();
-	test_stops();
-	test_steps();
-	test_robust();
-	test_steep();
-	test_review();
-	test_hidden_bones();
-	test_time();
+	const struct
+	{
+		const char *name;
+		void (*run)();
+	} sections[] = { { "bodies", test_bodies }, { "feet", test_feet }, { "head", test_head_and_loose }, { "shaking", test_shaking }, { "stops", test_stops }, { "turns", test_turns }, { "taps", test_taps },
+		{ "steps", test_steps }, { "robust", test_robust }, { "steep", test_steep }, { "review", test_review }, { "hidden", test_hidden_bones }, { "time", test_time } };
+	for (int i = 1; i < argc; ++i)
+		if (std::none_of(std::begin(sections), std::end(sections), [&](const auto &s) { return std::string(s.name) == argv[i]; }))
+		{
+			std::printf("no section %s\n", argv[i]);
+			return 2;
+		}
+	for (const auto &s : sections)
+		if (argc < 2 || std::any_of(argv + 1, argv + argc, [&](const char *a) { return std::string(s.name) == a; }))
+			s.run();
 	std::printf("%d passed, %d failed\n", passes, failures);
 	return failures != 0;
 }

@@ -27,6 +27,12 @@ namespace hifi::motion
 		constexpr float kRideReach = 0.5f, kRideStep = 0.06f, kRideMost = 0.5f, kRideFloor = 0.004f, kRideAfter = 0.05f;
 		constexpr float kStepRate = 3.999f;         // (a small step to its new place: a quarter second, 31 of the demo's frames)
 		constexpr float kStrideMost = 0.5f;
+		// Standing, a foot steps round after the body once the turn is over and it was put down more than kTurnedRest ago,
+		// in a long turn every kTurnedMost; one that's hardly out of its place doesn't
+		constexpr float kTurnedRest = 20.0f * kDeg, kTurnedMost = 50.0f * kDeg, kTurnedOff = 0.04f;
+		constexpr float kArrived = 0.1f; // (yalms a second toward its place: slower, and a step has come to rest)
+		constexpr float kTap = 0.6f; // (seconds: moved for less it was a step or two, after which the feet close up under the body)
+		constexpr float kTurning = 30.0f * kDeg, kTurnOver = 0.1f; // (a second; seconds slower than that: it's over)
 
 		struct v3
 		{
@@ -390,7 +396,7 @@ namespace hifi::motion
 				}
 				// (at the start the feet are where they're going to be: nothing to fade from)
 				if (s.feet_share < 0.0f)
-					s.feet_share = wanted ? 1.0f : 0.0f;
+					s.feet_share = wanted ? 1.0f : 0.0f, s.went = moving > 0.0f ? kTap : 0.0f; // (seen first on its way: no telling since when)
 				s.feet_share = std::clamp(s.feet_share + (wanted ? dt : -dt) / kFeetFade, 0.0f, 1.0f);
 				if (s.feet_share <= 0.0f)
 				{
@@ -426,6 +432,37 @@ namespace hifi::motion
 					}
 					f.reach = reach;
 					f.has_reach = true;
+				}
+
+				if (moving <= 1e-3f)
+					s.went = 0.0f;
+				else if (stopping)
+					s.tap = s.went < kTap;
+				else
+					s.went += dt, s.tap = false;
+				// turned on the spot: left where they were put down the feet would end up crossed under the body, so they step
+				// round after it, the one further out first and never both at once. After a step or two they close up the same way
+				// (after a run they stay: stay, below)
+				const bool standing = !going && !stopping && moving <= 1e-3f && in.swing_legs <= 0.0f;
+				if (dt > 1e-6f)
+				{
+					s.settled = standing && std::fabs(wrap(in.yaw - s.faced)) < kTurning * dt ? s.settled + dt : 0.0f;
+					s.faced = in.yaw;
+				}
+				if ((standing || (stopping && s.tap)) && s.foot[0].planted && s.foot[1].planted && s.foot[0].step <= 0.0f && s.foot[1].step <= 0.0f)
+				{
+					state::planted_foot *next = nullptr;
+					float most = 0.0f;
+					for (state::planted_foot &f : s.foot)
+					{
+						const float out = std::hypot(f.off[0], f.off[2]), round = std::fabs(wrap(in.yaw - f.yaw));
+						const bool steps = out > kHoldLoose * std::max(z, 0.6f) || (out > kTurnedOff * z && (s.tap || round > (s.settled >= kTurnOver ? kTurnedRest : kTurnedMost)));
+						// (one still gliding in from its last step has yet to arrive)
+						if (steps && out > most && f.off[0] * f.off_v[0] + f.off[2] * f.off_v[2] > -kArrived * z * out)
+							next = &f, most = out;
+					}
+					if (next != nullptr)
+						next->step = 1.0f, next->hop = std::min(0.05f * z, most * 0.3f);
 				}
 
 				for (int i = 0; i < 2; ++i)
@@ -489,7 +526,7 @@ namespace hifi::motion
 					if (planted && f.step <= 0.0f)
 					{
 						off = v3(lock.x + give.x - w.at.x, 0, lock.z + give.z - w.at.z);
-						if (!stopping && len(off) > kHoldLoose * std::max(z, 0.6f)) // (a small body covers as much ground a step)
+						if (!stopping && !standing && len(off) > kHoldLoose * std::max(z, 0.6f)) // (a small body covers as much ground a step)
 							f.step = 1.0f, f.hop = 0.05f * z;
 					}
 					else
@@ -507,6 +544,8 @@ namespace hifi::motion
 							off_v = off_v * (5.0f / v);
 					}
 					give.to(f.give);
+					if (!planted || !f.planted || f.step > 0.0f)
+						f.yaw = in.yaw;
 					f.planted = planted;
 					w.at.x += off.x;
 					w.at.z += off.z;
