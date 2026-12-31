@@ -945,6 +945,94 @@ namespace
 		eye[0] = 0, eye[1] = -2, eye[2] = 0;
 	}
 
+	// The weapon carried drawn out of a fight: only what's drawn, and only yours
+	void test_weapon()
+	{
+		const slope hill;
+		const uint32_t hand = uint32_t(mithra.sk.slot[0x7F]), other = uint32_t(mithra.sk.slot[0x7E]);
+		const uint32_t blade = uint32_t(mithra.sk.slot[0x71]), shield = uint32_t(mithra.sk.slot[0x79]);
+		actor a, o;
+		const auto wield = [](actor &x) { x.a[0x87E] = 0x71, x.a[0x888] = 0x79; };
+		wield(a), wield(o);
+		const uintptr_t me = uintptr_t(a.a.data());
+		const auto hold = [&](actor &x) {
+			x.out = x.pose;
+			return mf::hold_weapon(uintptr_t(x.a.data()), mithra.at(), x.out.data(), uint32_t(x.out.size()));
+		};
+		const auto in_hand = [&](const std::vector<mo::bone> &p, uint32_t b, uint32_t h) { return apart(p[b], p[h]) < 0.001f && angle(p[b], p[h]) < 0.2f; };
+		afresh(&hill);
+		mf::set_player(me);
+		mf::set_weapon(false);
+		a.at(standing, 0);
+		check(!in_hand(a.pose, blade, hand) && !hold(a) && a.same() && !mf::weapon(), "the weapon, sheathed: the bones as they were");
+		mf::set_weapon(true);
+		const std::vector<uint8_t> memory = a.a, node = a.node, resource = mithra.resource;
+		const std::vector<mo::bone> game = a.pose;
+		bool held = hold(a) && in_hand(a.out, blade, hand) && in_hand(a.out, shield, other) && mf::weapon();
+		size_t others = 0;
+		for (uint32_t k = 0; k < a.out.size(); ++k)
+			if (std::memcmp(&a.out[k], &a.pose[k], sizeof(mo::bone)) != 0)
+				for (uint32_t p = k;; p = mithra.sk.parent[p])
+				{
+					if (p == blade || p == shield)
+						break;
+					if (p == 0)
+					{
+						others++;
+						break;
+					}
+				}
+		check(held && others == 0, "drawn: the weapon and the shield on their grips, nothing else moved (" + std::to_string(others) + " others)");
+		bool running = true;
+		a.family("run?");
+		for (uint32_t i = 200; i < 500; i += 10)
+		{
+			a.at(walking, i);
+			running = hold(a) && in_hand(a.out, blade, hand) && running;
+		}
+		check(running, "  in the hand through a run");
+		// (what tells the game you're fighting is its own: its music and the lock of drawing go by it)
+		a.family("idl?");
+		check(a.a == memory && a.node == node && mithra.resource == resource, "  not a byte of the game's changed: no battle music, and engaging draws it with the game's own lock");
+		bool drawing = true, left = true;
+		for (const char *what : { "wlk?", "btl?", "ntob", "bton", "mvl?" })
+			a.family(what), a.at(standing, 0), drawing = hold(a) && in_hand(a.out, blade, hand) && drawing;
+		check(drawing, "  still there while the game draws and sheathes it, engaging and after");
+		for (const char *what : { "si1 ", "ci1 ", "fh1 ", "rx1 ", "cor ", "    " })
+			a.family(what), left = !hold(a) && a.same() && left;
+		a.family("idl?");
+		put(a.a.data(), 0x768, 0x12345678u);
+		left = !hold(a) && a.same() && left;
+		put(a.a.data(), 0x768, 0u);
+		check(left, "  sitting, fishing, resting, dead, riding: as the game has it");
+		a.a[0x87E] = 0xFF;
+		const bool shield_only = hold(a) && !in_hand(a.out, blade, hand) && in_hand(a.out, shield, other);
+		a.a[0x888] = 0xFF;
+		check(shield_only && !hold(a) && a.same(), "  an empty hand stays empty");
+		a.a[0x87E] = 0x12, a.a[0x888] = 0x7F;
+		check(!hold(a) && a.same(), "  a number that's no weapon's: nothing");
+		wield(a);
+		a.a[0x83E] = 1;
+		check(!hold(a) && a.same(), "  the game saying itself which hand is out: left to it");
+		a.a[0x83E] = 0;
+		o.at(standing, 0);
+		check(!hold(o) && o.same(), "  someone else's: theirs");
+		a.out = a.pose;
+		check(!mf::hold_weapon(me, nowhere(), a.out.data(), uint32_t(a.out.size())) && a.same(), "  a skeleton that can't be read: as it was");
+		// with the motion's corrections, and without
+		frame();
+		a.at(standing, 0);
+		hold(a);
+		a.pose = a.out;
+		a.draw();
+		check(!a.same() && in_hand(a.out, blade, hand), "  and with the pose corrected it's in the corrected hand");
+		mf::set_on(false);
+		a.at(standing, 0);
+		check(hold(a) && in_hand(a.out, blade, hand), "  with the character motion off too");
+		mf::set_weapon(false);
+		(void)game;
+	}
+
 	// The hand's move, for the weapon trails: the game's hand moved by it is the drawn hand
 	void test_hand()
 	{
@@ -1034,6 +1122,7 @@ int main()
 	test_seen_running();
 	test_others_stop();
 	test_states();
+	test_weapon();
 	test_hand();
 	test_zones();
 	test_time();

@@ -109,6 +109,7 @@ If you have the older `hifi-textures` XIPivot overlay installed (the big game fi
 - `/hifi glows`: the glows lighting the scene now, and the glowing effects met lately.
 - `/hifi gpu`: the GPU time each part of the richer world takes, the costliest first (also in the menu's **Performance** tab).
 - `/hifi nativezone`, `/hifi nativechars`: what HiFi XI's own drawing of the zone, or the characters, is doing; `perpixel on|off` after either for its per-pixel light. `/hifi nativechars motion on|off`: the characters' own motion (feet on the ground, weight, heads that lead), on by default.
+- `/hifi weapon [on|off]`: your weapon carried drawn while you aren't fighting. Only you see it, and the game isn't told: no battle music, and engaging draws it as always.
 - `/hifi upscale [on|off] [sharpen <0..1>] [framegen on|off]`: FSR on or off, its sharpening, frame generation (on from the next start, off at once), and whether they're drawing now.
 - `/hifi enspell [auto|off|fire|ice|wind|earth|thunder|water|light|dark]`: the en-spell effect on your weapons. `auto` (the default) follows the en-spell on you; an element shows that one now, to see it. The same buttons are in the menu's Game tab.
 - `/hifi textures [on|off|compare|reload|status]`: the texture pack on or off (saved), the game's own textures drawn instead to compare (not saved), the pack looked for and opened again, or what it's doing.

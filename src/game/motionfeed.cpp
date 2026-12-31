@@ -80,6 +80,7 @@ namespace hifi::game::motionfeed
 		struct state
 		{
 			bool on = false, camera = false;
+			bool weapon = false; // (yours drawn out of a fight)
 			uintptr_t player = 0;
 			uint32_t seq = 0, adjusted = 0, held = 0, zone = 0; // (held: how many are)
 			uint32_t left = 0, last_left = 0; // (of those, the ones the solver left as the game had them)
@@ -136,6 +137,8 @@ namespace hifi::game::motionfeed
 		bool stands(uint32_t n) { return (n & 0xFFFFFF) == name("idl") || (n & 0xFFFFFF) == name("btl"); }
 		bool swings(uint32_t n) { return (n & 0xFFFF) == (name("at ") & 0xFFFF) || (n & 0xFFFF) == (name("am ") & 0xFFFF); }
 
+		bool draws(uint32_t n) { return (n & 0xFFFFFF) == name("nto") || (n & 0xFFFFFF) == name("bto"); } // (ntob, bton: drawing, sheathing)
+
 		template <typename T>
 		T at(uintptr_t p) { return *reinterpret_cast<const T *>(p); }
 
@@ -163,6 +166,30 @@ namespace hifi::game::motionfeed
 				f.look_valid = at<float>(actor + 0x854);
 				f.whole = newest(node + 0x24);
 				f.upper = newest(node + 0x24 + 0x14);
+				return true;
+			}
+			__except (EXCEPTION_EXECUTE_HANDLER)
+			{
+				return false;
+			}
+		}
+		// What an actor's hands have (the slots its items hang from; below 0: none), and whether the game itself says which
+		// hand is out (+0x83E, +0x83F: the off hand, the main one)
+		struct wielded
+		{
+			uint32_t family, linked;
+			uint16_t by_hand;
+			int8_t main, off;
+		};
+		bool read_wielded(uintptr_t actor, wielded &w)
+		{
+			__try
+			{
+				w.family = at<uint32_t>(actor + 0x7D8);
+				w.linked = at<uint32_t>(actor + 0x768);
+				w.by_hand = at<uint16_t>(actor + 0x83E);
+				w.main = at<int8_t>(actor + 0x87E);
+				w.off = at<int8_t>(actor + 0x888);
 				return true;
 			}
 			__except (EXCEPTION_EXECUTE_HANDLER)
@@ -544,6 +571,42 @@ namespace hifi::game::motionfeed
 			g.faults++;
 		}
 		g.spent += ticks() - from;
+		return did;
+	}
+
+	void set_weapon(bool out) { g.weapon = out; }
+	bool weapon() { return g.weapon; }
+
+	bool hold_weapon(uintptr_t actor, uintptr_t sk2, chars::bone *bones, uint32_t count)
+	{
+		if (!g.weapon || actor == 0 || actor != g.player || count < 64 || count > mo::kMaxBones)
+			return false;
+		wielded w;
+		if (!read_wielded(actor, w) || w.linked != 0 || w.by_hand != 0 || !(moves(w.family) || stands(w.family) || draws(w.family)))
+			return false;
+		// (read each frame, 8 KB of yours alone: another body may have come to the same place)
+		static uint8_t data[1u << 14];
+		uint32_t header = 0;
+		if (!read(sk2 + 0x24, header))
+			return false;
+		const uint32_t size = ((header >> 7) & 0x7FFFF) * 16;
+		static mo::skeleton sk;
+		if (size <= 16 || size - 16 > sizeof(data) || !read(sk2 + 0x30, data, size - 16) || !mo::read_skeleton(data, size - 16, sk) || sk.bones != count)
+			return false;
+		bool did = false;
+		const struct
+		{
+			int8_t item;
+			uint32_t grip;
+		} hands[2] = { { w.main, mo::kMainGrip }, { w.off, mo::kOffGrip } };
+		for (const auto &h : hands)
+		{
+			if (h.item < int8_t(mo::kItemFirst) || h.item > int8_t(mo::kItemLast))
+				continue; // (nothing in it: -1)
+			const int16_t item = sk.slot[uint8_t(h.item)], grip = sk.slot[h.grip];
+			if (item > 0 && grip > 0 && uint32_t(item) < count && uint32_t(grip) < count)
+				did = mo::carry(sk, bones, uint32_t(item), bones[grip]) || did;
+		}
 		return did;
 	}
 

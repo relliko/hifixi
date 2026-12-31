@@ -40,6 +40,7 @@
  *   /hifi nativechars [perpixel|detail|shine|motion [on|off]]   HiFi XI drawing the characters in the game's place (src/chars;
  *                  [chars] perpixel its per-pixel lighting, [chars] detail the detail maps); the game draws any model
  *                  whose data isn't up yet, and for good one with a texture that couldn't be read
+ *   /hifi weapon [on|off]   your weapon carried drawn out of a fight, on your screen only (docs/character-motion.md)
  *   /hifi textures [status|on|off|compare|reload]   the texture pack (src/pack; docs/texture-pack-plan.md,
  *                  docs/texture-pack/zones.md, characters.md): scenery and characters (characters at once, scenery at the
  *                  next area); on or off ([textures] pack, saved; on also for a session after a GPU
@@ -1319,6 +1320,12 @@ public:
 				: "Shine off.");
 			say(hifi::surroundings::status());
 		}
+		else if (arg == "weapon" || arg == "weapon on" || arg == "weapon off") // (docs/character-motion.md)
+		{
+			const bool out = arg == "weapon" ? !hifi::game::motionfeed::weapon() : arg == "weapon on";
+			hifi::game::motionfeed::set_weapon(out);
+			say(out ? "Weapon drawn: on your screen only, the game doesn't know (/hifi weapon puts it away)." : "Weapon put away.");
+		}
 		else if (arg == "nativechars motion" || arg == "nativechars motion on" || arg == "nativechars motion off") // (docs/character-motion.md)
 		{
 			const bool on = arg == "nativechars motion" ? !hifi::game::option_on("chars", "motion", hifi::chars::options::kMotionByDefault) : arg == "nativechars motion on";
@@ -1396,7 +1403,7 @@ public:
 				say("HiFi XI's passes can't go in: " + why, true);
 		}
 		else
-			say("/hifi: the menu; /hifi status: what HiFi XI has seen; /hifi glows: the glows lighting the scene now; /hifi gpu: World FX's GPU time by section; /hifi gamedraw zone|chars [on|off]: the game's own drawing off (debug); /hifi zoneslot: the zone pass's markers; /hifi charslot: the character passes' markers; /hifi chardata: the characters' data on the GPU; /hifi nativechars [perpixel|detail|shine|motion [on|off]]: HiFi XI drawing the characters; /hifi enspell [auto|off|<element>]: the en-spell effect on your blades; /hifi zonedata: each zone's data on the GPU; /hifi nativezone [perpixel on|off]: HiFi XI drawing the zone; /hifi weather <name>|off|flash: World FX's own weather forced (debug); /hifi textures [on|off|compare|reload|status]: the texture pack; /hifi reset: its counts again; /hifi off|on: its passes off or on again.");
+			say("/hifi: the menu; /hifi status: what HiFi XI has seen; /hifi glows: the glows lighting the scene now; /hifi gpu: World FX's GPU time by section; /hifi gamedraw zone|chars [on|off]: the game's own drawing off (debug); /hifi zoneslot: the zone pass's markers; /hifi charslot: the character passes' markers; /hifi chardata: the characters' data on the GPU; /hifi nativechars [perpixel|detail|shine|motion [on|off]]: HiFi XI drawing the characters; /hifi weapon [on|off]: your weapon carried drawn, on your screen only; /hifi enspell [auto|off|<element>]: the en-spell effect on your blades; /hifi zonedata: each zone's data on the GPU; /hifi nativezone [perpixel on|off]: HiFi XI drawing the zone; /hifi weather <name>|off|flash: World FX's own weather forced (debug); /hifi textures [on|off|compare|reload|status]: the texture pack; /hifi reset: its counts again; /hifi off|on: its passes off or on again.");
 		return true;
 	}
 

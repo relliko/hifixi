@@ -32,6 +32,7 @@ namespace hifi::motion
 		constexpr float kTurnedRest = 20.0f * kDeg, kTurnedMost = 50.0f * kDeg, kTurnedOff = 0.04f;
 		constexpr float kArrived = 0.1f; // (yalms a second toward its place: slower, and a step has come to rest)
 		constexpr float kTap = 0.6f; // (seconds: moved for less it was a step or two, after which the feet close up under the body)
+		constexpr float kPutAway = 0.04f, kPutAwayAll = 0.1f; // (yalms under the ground: what the game has put there begins to shrink, is gone)
 		constexpr float kTurning = 30.0f * kDeg, kTurnOver = 0.1f; // (a second; seconds slower than that: it's over)
 
 		struct v3
@@ -381,14 +382,21 @@ namespace hifi::motion
 					(void)l;
 				}
 				// the floor under each foot first: one without a floor near it leaves both feet to the game
+				// (near: to the slope it stands on. In a fight's wide stance on a steep hill a foot is further than that from
+				// where level ground would be; off the floor, in the air or on a lift, it's the level that counts)
 				if (wanted)
 				{
+					float under = 0, slope[2] = {};
+					v3 m;
+					if (floor_at(in.ground, root, under, m) && std::fabs(under + root.y) < kGroundApart)
+						slope[0] = -m.x / m.y, slope[1] = -m.z / m.y; // (how much further down, y, a yalm along x and z is)
 					for (int i = 0; i < 2; ++i)
 					{
 						float up;
 						v3 n, p = g[i].ankle0;
-						p.y = root.y;
-						if (!floor_at(in.ground, p, up, n) || std::fabs(up + root.y) > kGroundApart * std::max(1.0f, z))
+						const float down = slope[0] * (p.x - root.x) + slope[1] * (p.z - root.z);
+						p.y = root.y + down;
+						if (!floor_at(in.ground, p, up, n) || std::fabs(up + root.y + down) > kGroundApart * std::max(1.0f, z))
 							wanted = false;
 						else
 							g[i].under = up + root.y;
@@ -897,6 +905,47 @@ namespace hifi::motion
 		}
 	}
 
+	bool carry(const skeleton &sk, bone *bones, uint32_t top, const bone &to)
+	{
+		const bone from = bones[top];
+		float size[3], other[3];
+		for (int r = 0; r < 3; ++r)
+		{
+			size[r] = len(v3(&from.m[r * 3])), other[r] = len(v3(&to.m[r * 3]));
+			if (!(size[r] > 1e-5f) || !(other[r] > 1e-5f))
+				return false;
+		}
+		// (its axes are square to each other: a point's place along them, then along the new ones)
+		bone now = to;
+		for (int k = 0; k < 9; ++k)
+			now.m[k] *= size[k / 3] / other[k / 3];
+		const auto along = [&](const float *p, float *q) {
+			float a[3];
+			for (int r = 0; r < 3; ++r)
+				a[r] = (p[0] * from.m[r * 3] + p[1] * from.m[r * 3 + 1] + p[2] * from.m[r * 3 + 2]) / (size[r] * size[r]);
+			for (int c = 0; c < 3; ++c)
+				q[c] = a[0] * now.m[c] + a[1] * now.m[3 + c] + a[2] * now.m[6 + c];
+		};
+		bool with[kMaxBones] = {};
+		with[top] = true;
+		for (uint32_t i = top + 1; i < sk.bones; ++i)
+			if (with[i] = sk.parent[i] >= top && with[sk.parent[i]]; with[i])
+			{
+				bone &b = bones[i];
+				for (int r = 0; r < 3; ++r)
+				{
+					const float row[3] = { b.m[r * 3], b.m[r * 3 + 1], b.m[r * 3 + 2] };
+					along(row, &b.m[r * 3]);
+				}
+				const float d[3] = { b.m[9] - from.m[9], b.m[10] - from.m[10], b.m[11] - from.m[11] };
+				along(d, &b.m[9]);
+				for (int c = 0; c < 3; ++c)
+					b.m[9 + c] += now.m[9 + c];
+			}
+		bones[top] = now;
+		return true;
+	}
+
 	bool adjust(state &s, const input &in, const options &o, bone *out)
 	{
 		const uint32_t n = in.sk->bones;
@@ -994,6 +1043,26 @@ namespace hifi::motion
 		w.look();
 		w.loose();
 
+		// What isn't in use, a gun in a sword fight, the game puts away a little under the ground, on bones of its own
+		// that hang from the torso: on a hillside it would show, so it's shrunk to nothing there
+		float whole[kMaxBones];
+		bool body[kMaxBones] = {}, item[kMaxBones] = {};
+		for (uint32_t k = kItemFirst; k <= kItemLast; ++k)
+			if (in.sk->slot[k] > 0)
+				item[in.sk->slot[k]] = true;
+		for (const leg &l : in.b->legs)
+			body[l.hip] = true;
+		body[in.b->chest] = true;
+		for (uint32_t k = 0; k < in.b->chain_count; ++k)
+			body[in.b->chains[k].bone[0]] = true;
+		for (uint32_t i = 0; i < n; ++i)
+		{
+			const uint32_t p = in.sk->parent[i];
+			item[i] = item[i] || (i > kTorso && item[p]); // (the Elvaan man's hang from the hips)
+			body[i] = !item[i] && (body[i] || i <= kTorso || (p > kTorso && body[p]) || !r.under(i, kTorso));
+			whole[i] = body[i] ? 1.0f : 1.0f - smooth(kPutAway, kPutAwayAll, in.pose[i].m[10] - in.root[1]);
+		}
+
 		const float weight = std::min(1.0f, in.weight);
 		bone made[kMaxBones];
 		float sum = 0;
@@ -1004,7 +1073,7 @@ namespace hifi::motion
 				2 * (q.x * q.y - q.z * q.w), 1 - 2 * (q.x * q.x + q.z * q.z), 2 * (q.y * q.z + q.x * q.w),
 				2 * (q.x * q.z + q.y * q.w), 2 * (q.y * q.z - q.x * q.w), 1 - 2 * (q.x * q.x + q.y * q.y) };
 			for (int k = 0; k < 9; ++k)
-				made[i].m[k] = rows[k] * r.scale[i][k / 3];
+				made[i].m[k] = rows[k] * r.scale[i][k / 3] * whole[i];
 			r.P[i].to(&made[i].m[9]);
 			if (weight < 1.0f)
 				for (int k = 0; k < 12; ++k)
@@ -1017,6 +1086,23 @@ namespace hifi::motion
 			s.started = false;
 			return false;
 		}
+		// What the hands hold stays in them: it hangs from the torso, and the game has put it on the hand's place
+		for (const uint32_t g : { kMainGrip, kOffGrip })
+			for (uint32_t k = kItemFirst; k <= kItemLast; ++k)
+			{
+				const int16_t grip = in.sk->slot[g], what = in.sk->slot[k];
+				if (grip <= 0 || what <= 0)
+					continue;
+				const bone &a = in.pose[grip], &b = in.pose[what];
+				bool held = std::fabs(a.m[9] - b.m[9]) + std::fabs(a.m[10] - b.m[10]) + std::fabs(a.m[11] - b.m[11]) < 0.002f;
+				for (int c = 0; c < 3 && held; ++c)
+				{
+					const v3 x(&a.m[c * 3]), y(&b.m[c * 3]);
+					held = dot(x, y) > 0.9999f * len(x) * len(y);
+				}
+				if (held)
+					carry(*in.sk, made, uint32_t(what), made[grip]);
+			}
 		std::memcpy(out, made, n * sizeof(bone));
 		return true;
 	}

@@ -880,6 +880,166 @@ namespace
 		}
 	}
 
+	// A slope through where the actor stands, up along the way it faces (or down); height: the floor that much lower than it
+	struct tilted : mo::surface
+	{
+		float up = 0, y0 = 0, x0 = 0, z0 = 0, yaw = 0;
+		void under(const mo::input &in, float height = 0) { y0 = in.root[1] + height, x0 = in.root[0], z0 = in.root[2], yaw = in.yaw; }
+		bool at(const float *p, float &y, float n[3]) const override
+		{
+			const float l = std::sqrt(up * up + 1);
+			y = y0 - up * ((p[0] - x0) * std::cos(yaw) - (p[2] - z0) * std::sin(yaw));
+			n[0] = -up * std::cos(yaw) / l, n[1] = -1 / l, n[2] = up * std::sin(yaw) / l;
+			return std::fabs(y - p[1]) < 1.5f;
+		}
+	};
+	// In a fight on a hillside: a wide stance has a foot nearly half a yalm from where level ground would be, and it still
+	// goes to the ground (Alex, 2026-12-31: from 40 degrees on both feet were the game's). Off the ground they're the game's
+	void test_hillside()
+	{
+		for (const want_body &w : kBodies)
+		{
+			mo::skeleton sk;
+			mo::body b;
+			recording r;
+			if (!load_body(w.name, sk, b) || !r.load(kRecordings + "in_" + w.name + "_duel.bin"))
+				continue;
+			uint32_t stance = 0;
+			while (stance + 1 < r.steps && !(r.step(stance)[16] != 0 && r.step(stance)[9] == 0 && r.step(stance)[8] < 0.01f && std::hypot(r.step(stance)[5], r.step(stance)[7]) < 0.05f))
+				stance++;
+			const auto stood = [&](float degrees, float height, float &knee) { // (the further toe from the ground)
+				auto s = std::make_unique<mo::state>();
+				std::memset(s.get(), 0, sizeof(*s));
+				std::vector<mo::bone> out(r.bones);
+				tilted g;
+				g.up = std::tan(degrees / 57.29578f);
+				for (int k = 0; k < 120; ++k)
+				{
+					mo::input in;
+					r.fill(stance, in);
+					in.sk = &sk, in.b = &b, in.walks = 0, in.moving = in.swing = in.swing_legs = 0;
+					in.velocity[0] = in.velocity[1] = in.velocity[2] = 0;
+					g.under(in, height);
+					in.ground = &g, in.dt = k ? 1.0 / 60 : 0.0;
+					mo::adjust(*s, in, mo::options(), out.data());
+				}
+				double off = 0;
+				for (const mo::leg &l : b.legs)
+				{
+					float y, n[3];
+					g.at(&out[l.toe].m[9], y, n);
+					off = std::max<double>(off, std::fabs(y - out[l.toe].m[10] - b.toe_height));
+					knee = std::max(knee, apart(out[l.ankle], r.pose(stance)[l.ankle]));
+				}
+				return off;
+			};
+			double worst = 0;
+			float moved = 0, none = 0;
+			for (const float degrees : { 30.0f, -30.0f, 35.0f, -35.0f, 40.0f, -40.0f })
+				worst = std::max(worst, stood(degrees, 0, moved));
+			check(worst < 0.11, std::string(w.name) + ", its fighting stance on slopes to 40 degrees: a toe " + num(worst * 100, 0) + " cm from the ground at most");
+			stood(0, 0.5f, none), stood(40, 0.5f, none);
+			check(none < 0.001f, "  half a yalm over the ground, level or not: the feet the game's");
+		}
+	}
+
+	// A weapon in the hand stays in it. The game hangs it from the torso and puts it on the hand's place (slots 0x70-0x7D
+	// on 0x7F and 0x7E): corrected each by its own way, they came up to 10 cm apart
+	void test_grip()
+	{
+		for (const want_body &w : kBodies)
+		{
+			mo::skeleton sk;
+			mo::body b;
+			if (!load_body(w.name, sk, b))
+				continue;
+			int held = 0;
+			double off = 0, turn = 0;
+			for (const char *scene : { "duel", "moving", "hill" })
+			{
+				recording r;
+				if (!r.load(kRecordings + "in_" + w.name + "_" + scene + ".bin"))
+					continue;
+				const scenes::ground g(scene);
+				auto s = std::make_unique<mo::state>();
+				std::memset(s.get(), 0, sizeof(*s));
+				std::vector<mo::bone> out(r.bones);
+				for (uint32_t f = 0; f < r.steps; f += 2)
+				{
+					mo::input in;
+					r.fill(f, in);
+					in.sk = &sk, in.b = &b, in.ground = &g, in.dt = f ? 1.0 / 60 : 0.0;
+					if (!mo::adjust(*s, in, mo::options(), out.data()))
+						continue;
+					for (const int grip : { sk.slot[0x7F], sk.slot[0x7E] })
+						for (int k = 0x70; k <= 0x7D; ++k)
+							if (const int d = sk.slot[k]; d > 0 && apart(in.pose[d], in.pose[grip]) < 0.001f && angle(in.pose[d], in.pose[grip]) < 0.2f)
+								held++, off = std::max<double>(off, apart(out[d], out[grip])), turn = std::max<double>(turn, angle(out[d], out[grip]));
+				}
+			}
+			check(held > 100 && off < 0.0015 && turn < 0.4, std::string(w.name) + ": what the hands hold is " + num(off * 100, 2) + " cm and " + num(turn, 1) + " degrees from them at most (" + std::to_string(held) + " times)");
+		}
+	}
+
+	// What isn't in use, a gun in a sword fight, the game has under the ground, where a hillside shows it (Alex, 2026-12-31):
+	// it's shrunk to nothing there, and whole wherever it's seen
+	void test_parked()
+	{
+		int bodies = 0;
+		for (const want_body &w : kBodies)
+		{
+			mo::skeleton sk;
+			mo::body b;
+			recording r;
+			if (!load_body(w.name, sk, b) || !r.load(kRecordings + "in_" + w.name + "_duel.bin"))
+				continue;
+			int parked = 0, seen = 0, shrunk = 0;
+			for (const float degrees : { 0.0f, 35.0f, -35.0f })
+			{
+				auto s = std::make_unique<mo::state>();
+				std::memset(s.get(), 0, sizeof(*s));
+				std::vector<mo::bone> out(r.bones);
+				tilted g;
+				g.up = std::tan(degrees / 57.29578f);
+				for (uint32_t f = 0; f < r.steps; f += 2)
+				{
+					mo::input in;
+					r.fill(f, in);
+					in.sk = &sk, in.b = &b, in.dt = f ? 1.0 / 60 : 0.0;
+					g.under(in);
+					in.ground = &g;
+					mo::adjust(*s, in, mo::options(), out.data());
+					for (uint32_t k = 0; k < r.bones; ++k)
+					{
+						const float under = r.pose(f)[k].m[10] - in.root[1], was = std::hypot(r.pose(f)[k].m[0], r.pose(f)[k].m[1], r.pose(f)[k].m[2]), size = std::hypot(out[k].m[0], out[k].m[1], out[k].m[2]);
+						if (under > 0.1f)
+							parked++, seen += size > 0.001f;
+						else if (under < 0.03f)
+							shrunk += size < was * 0.999f;
+					}
+				}
+			}
+			// (each of the places an item may hang from, whatever that hangs from itself: the Elvaan man's from the hips)
+			int left = 0;
+			for (uint32_t k = mo::kItemFirst; k <= mo::kItemLast; ++k)
+			{
+				const uint32_t item = uint32_t(sk.slot[k]);
+				std::vector<mo::bone> pose(r.pose(0), r.pose(0) + r.bones), out(r.bones);
+				pose[item].m[10] = r.step(0)[2] + 0.15f;
+				auto s = std::make_unique<mo::state>();
+				std::memset(s.get(), 0, sizeof(*s));
+				mo::input in;
+				r.fill(0, in);
+				in.sk = &sk, in.b = &b, in.pose = pose.data();
+				left += !mo::adjust(*s, in, mo::options(), out.data()) || std::hypot(out[item].m[0], out[item].m[1], out[item].m[2]) > 0.001f;
+			}
+			check(left == 0, std::string(w.name) + ": an item put under the ground from " + std::to_string(left) + " of its 14 places still drawn");
+			bodies += parked > 0;
+			check(seen == 0 && shrunk == 0, std::string(w.name) + ": " + std::to_string(parked) + " times a bone was put away under the ground, " + std::to_string(seen) + " of them still drawn; " + std::to_string(shrunk) + " others shrunk");
+		}
+		check(bodies >= 4, "  (" + std::to_string(bodies) + " bodies put something away)");
+	}
+
 	// The game puts a character on each stair step at once; the body rides up along them instead, the feet on the steps
 	void test_steps()
 	{
@@ -1077,7 +1237,7 @@ int main(int argc, char **argv)
 	{
 		const char *name;
 		void (*run)();
-	} sections[] = { { "bodies", test_bodies }, { "feet", test_feet }, { "head", test_head_and_loose }, { "shaking", test_shaking }, { "stops", test_stops }, { "turns", test_turns }, { "taps", test_taps },
+	} sections[] = { { "bodies", test_bodies }, { "feet", test_feet }, { "head", test_head_and_loose }, { "shaking", test_shaking }, { "stops", test_stops }, { "turns", test_turns }, { "taps", test_taps }, { "hillside", test_hillside }, { "parked", test_parked }, { "grip", test_grip },
 		{ "steps", test_steps }, { "robust", test_robust }, { "steep", test_steep }, { "review", test_review }, { "hidden", test_hidden_bones }, { "time", test_time } };
 	for (int i = 1; i < argc; ++i)
 		if (std::none_of(std::begin(sections), std::end(sections), [&](const auto &s) { return std::string(s.name) == argv[i]; }))

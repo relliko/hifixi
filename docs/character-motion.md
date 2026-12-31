@@ -126,6 +126,18 @@ The chains are listed per race in one table.
 
 The witch hat's bending tip in the demo used joints the game doesn't have, made for that one hat. It is left out.
 
+### What the hands hold
+
+The game hangs a weapon from the torso (attachment slots 0x70-0x7D) and, while it's out, puts it on the hand's place
+(0x7F the main hand, 0x7E the off hand). Corrected each by its own way, blade and hand came apart, up to 10 cm on level
+ground and 34 on a hill. After the correction whatever the game had on a grip goes on the corrected grip.
+
+**`/hifi weapon` (Alex, 2026-12-31)** carries yours drawn while you aren't fighting. It does what the game's own rule does
+(actor +0x87E and +0x888: what the items in each hand hang from), in HiFi XI's copy of your bones only. Nothing of the
+game's is written, so there's no battle music, nobody else sees it, and engaging plays the game's drawing with its lock.
+Sitting, resting, fishing and riding are left as the game has them. The arms are the ordinary walk's and run's. It's off
+again at the next start.
+
 ## Which characters
 
 - Player bodies only: seven skeletons (male and female Tarutaru share one), recognised by the skeleton itself.
@@ -135,7 +147,10 @@ The witch hat's bending tip in the demo used joints the game doesn't have, made 
   jumps and there are never more than 24 to work out (25 for a moment when you come into view yourself).
 - **Left to the game**, with a short fade: riding, sitting, lying down, fishing, crafting, cutscenes, and anything not
   on the walkable ground, such as ships, lifts and jumps. The sign of that last one is feet more than 35 cm from the
-  ground found under them.
+  ground found under them, measured to the slope they stand on: a fight's wide stance on a 40 degree hill has a foot nearly
+  40 cm from where level ground would be.
+- **What isn't in use** (a gun in a sword fight) the game puts 10-20 cm under the ground on bones of the torso's own, where a
+  hillside shows it. It's shrunk to nothing while it's there (Alex, 2026-12-31).
 - Loose parts and the head keep working where only the feet have to stop. A rider's body stays the game's too: the mount
   is drawn as the game has it, and a body leaning or turning by itself comes off the saddle.
 - Someone first seen in full run has no known speed until the next frame: nothing leans until then.
