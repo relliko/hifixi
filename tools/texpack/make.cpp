@@ -426,10 +426,14 @@ namespace hifi::texpack
 		std::string phase = "starting", paused, last;
 		uint32_t done_before = 0;
 		size_t total = 0, done_dats = 0;
+		uint64_t texels_before = 0; // (of the DATs done before this run)
 		uint64_t texels_todo = 0, texels_done = 0; // (dats.tsv's texels of the DATs to do, and of those done this run)
 		auto progress = [&](const char *state) {
 			const double busy = seconds_since(start) - n.waited_s;
 			const double eta = texels_done > 0 && texels_todo > texels_done ? busy / double(texels_done) * double(texels_todo - texels_done) : -1;
+			// (by texels, not DATs: a few hundred zones are most of the work, 26,000 models the rest)
+			const uint64_t texels_all = texels_before + texels_todo;
+			const double percent = texels_all > 0 ? 100.0 * double(texels_before + texels_done) / double(texels_all) : 0.0;
 			char text[2048];
 			std::snprintf(text, sizeof(text),
 				"texpack make (maker version %u): %s\r\n"
@@ -443,6 +447,7 @@ namespace hifi::texpack
 				"dats_total: %zu\r\n"
 				"dats_done_before: %u\r\n"
 				"eta_s: %.0f\r\n"
+				"percent: %.2f\r\n"
 				"textures_made: %u\r\n"
 				"textures_in_pack_already: %u\r\n"
 				"textures_left_out: %u\r\n"
@@ -453,7 +458,7 @@ namespace hifi::texpack
 				"last: %s\r\n",
 				maker, state, done_dats + done_before, total, eta >= 0 ? ("; about " + duration(eta) + " to go").c_str() : "",
 				paused.empty() ? "" : ("; paused: " + paused).c_str(), model->id, bc7 ? "bc7" : o.colour == "bc7" ? "bc2 (texconv.exe missing)" : "bc2", state, phase.c_str(), paused.empty() ? "-" : paused.c_str(), done_dats + done_before, total,
-				done_before, eta, n.made, n.deduped, n.soul_failed, w.entries().size(), gb(w.stats().bytes), seconds_since(start), n.waited_s, last.c_str());
+				done_before, eta, percent, n.made, n.deduped, n.soul_failed, w.entries().size(), gb(w.stats().bytes), seconds_since(start), n.waited_s, last.c_str());
 			pk::write_progress(out, text);
 		};
 		if (!clear_work(work))
@@ -610,6 +615,7 @@ namespace hifi::texpack
 			if (!o.redo && w.done(in.rel, in.size, in.mtime))
 			{
 				done_before++;
+				texels_before += in.texels;
 				continue;
 			}
 			if (o.limit != 0 && todo.size() >= o.limit)

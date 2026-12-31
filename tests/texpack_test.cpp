@@ -41,7 +41,7 @@
  * game (--no-wait), no pack, a bad --height-scale; full and game sizes; the stored game-size heights made back into
  * normals against the game's own (angle bounds); make --heights equal to make then heights (in make_tests).
  *
- *   build\texpack_test.exe [make|heights]   (64-bit, built by tools\build_texpack.cmd; needs build\hifixi-texpack.exe,
+ *   build\texpack_test.exe [convert|make|heights|window]   (64-bit, built by tools\build_texpack.cmd; needs build\hifixi-texpack.exe,
  *                               build\fake_esrgan.exe, python, the game's files in C:\Games\PhoenixXI and the overlay;
  *                               work folder build\test\texpack. "make": only make's tests)
  *
@@ -1956,6 +1956,165 @@ namespace
 		}
 		SetEnvironmentVariableW(L"PATH", old_path);
 	}
+
+	// ---- The window (gui.cpp) and setup (setup.cpp), on a fake install: never the real one's files
+
+	void window_tests()
+	{
+		// (a space and a letter outside ASCII would need wide command lines here: the space alone)
+		const std::wstring ww = work + L"\\window", game = ww + L"\\Phoenix XI", ffxi = game + L"\\SquareEnix\\FINAL FANTASY XI", up = ww + L"\\upscaler";
+		const std::wstring pack = game + L"\\bootloader\\hifixi-pack", settings = game + L"\\config\\hifixi\\settings.ini", pivot = game + L"\\config\\pivot\\pivot.ini";
+		const std::wstring dll = game + L"\\plugins\\hifixi.dll", fake = root + L"\\build\\fake_esrgan.exe", game_exe = ww + L"\\game\\" + kFakeGame;
+		remove_tree(ww);
+		bool copied = copy_into(kFFXI + L"\\VTABLE.DAT", ffxi + L"\\VTABLE.DAT") && copy_into(kFFXI + L"\\FTABLE.DAT", ffxi + L"\\FTABLE.DAT");
+		for (int r = 2; r < 10; ++r)
+		{
+			const std::wstring n = std::to_wstring(r);
+			copy_into(kFFXI + L"\\ROM" + n + L"\\VTABLE" + n + L".DAT", ffxi + L"\\ROM" + n + L"\\VTABLE" + n + L".DAT");
+			copy_into(kFFXI + L"\\ROM" + n + L"\\FTABLE" + n + L".DAT", ffxi + L"\\ROM" + n + L"\\FTABLE" + n + L".DAT");
+		}
+		for (const char *rel : kMakeZones)
+			copied = copied && copy_into(kFFXI + L"\\" + wide(rel), ffxi + L"\\" + wide(rel));
+		for (const char *rel : kMakeModels)
+			copied = copied && copy_into(kFFXI + L"\\" + wide(rel), ffxi + L"\\" + wide(rel));
+		copied = copied && copy_into(fake, up + L"\\realesrgan-ncnn-vulkan.exe") && write_text(up + L"\\vcomp140.dll", "fake") && copy_into(fake, game_exe);
+		for (const wchar_t *f : { L"realesrgan-x4plus.param", L"realesrgan-x4plus.bin", L"realesrgan-hdcube-x4.param", L"realesrgan-hdcube-x4.bin" })
+			copied = copied && write_text(up + L"\\models\\" + f, "fake");
+		make_folders(game + L"\\bootloader");
+		const std::string new_dll = "MZ.. Relief from the texture pack ..";
+		const std::string old_settings = "; mine\r\n[worldfx]\r\nGrass=1\r\n[textures]\r\npack=0\r\nparallax=0\r\n";
+		const std::string old_pivot = "[settings]\r\nroot_path=C:\\nowhere\r\ndebug_log=false\r\n[overlays]\r\n0=EraDATs\r\n1=HiFi-Textures\r\n2=ui-mods\r\n3=zitah-canopy\r\n";
+		const std::string new_pivot = "[settings]\r\nroot_path=C:\\nowhere\r\ndebug_log=false\r\n[overlays]\r\n0=EraDATs\r\n1=ui-mods\r\n2=zitah-canopy\r\n";
+		copied = copied && write_text(dll, new_dll) && write_text(settings, old_settings) && write_text(pivot, old_pivot);
+		check(copied, "a fake install: the game's tables and five DATs, HiFi XI, its settings, XIPivot's list with the old overlay");
+		SetEnvironmentVariableW(L"FAKE_ESRGAN_LOG", nullptr);
+		SetEnvironmentVariableW(L"FAKE_ESRGAN_MODE", nullptr);
+		auto backups = [&](const std::wstring &path) {
+			uint32_t n = 0;
+			WIN32_FIND_DATAW fd;
+			HANDLE f = FindFirstFileW((path + L".before-texpack-*").c_str(), &fd);
+			if (f != INVALID_HANDLE_VALUE)
+			{
+				do
+					n++;
+				while (FindNextFileW(f, &fd));
+				FindClose(f);
+			}
+			return n;
+		};
+		int code = 0;
+		std::string out;
+		const std::string where = "--ashita " + q(game) + " --game-names " + narrow(kFakeGame);
+
+		// setup alone: no pack, no HiFi XI, an old one, the game running: nothing changed
+		out = run("setup " + where, code);
+		check(code == 1 && out.find("can't be used") != std::string::npos && text_of(settings) == old_settings && text_of(pivot) == old_pivot, "setup: no pack: said, nothing changed (" + last_line(out) + ")");
+		write_text(dll, "MZ an older one");
+		out = run("setup " + where, code);
+		check(code == 1 && out.find("0.68 or newer") != std::string::npos, "setup: an older HiFi XI refused (" + last_line(out) + ")");
+		DeleteFileW(dll.c_str());
+		out = run("setup " + where, code);
+		check(code == 1 && out.find("HiFi XI isn't installed") != std::string::npos, "setup: no HiFi XI refused (" + last_line(out) + ")");
+		out = run("setup --ashita " + q(ww + L"\\game"), code);
+		check(code == 1 && out.find("isn't Phoenix's folder") != std::string::npos, "setup: another folder refused (" + last_line(out) + ")");
+		write_text(dll, new_dll);
+
+		// The window, --yes: all four steps on the fake upscaler, then closed by itself
+		const std::string gui = "gui --yes " + where + " --ffximain " + q(kFFXI + L"\\FFXiMain.dll") + " --upscaler " + q(up) +
+			" --colour bc2 --threads 4 --reserve-gb 0 --game-poll-s 0.2 --game-quiet-s 2 ";
+		out = run(gui + "--limit 2", code);
+		{
+			const std::shared_ptr<const pk::index> part = load(pack);
+			check(code == 0 && part && count_lines(pack_src(pack)) == 2, "the window: two DATs made and set up (" + last_line(out) + ")");
+		}
+		check(text_of(pivot) == new_pivot, "the old overlay is out of XIPivot's list, the others in order and nothing else changed");
+		{
+			const std::string s = text_of(settings);
+			check(s.find("pack=1") != std::string::npos && s.find("height=1") != std::string::npos && s.find("parallax=0") != std::string::npos && s.find("Grass=1") != std::string::npos &&
+					s.find("; mine") != std::string::npos,
+				"HiFi XI's settings: the pack and its relief on, the rest kept");
+		}
+		check(backups(settings) == 1 && backups(pivot) == 1, "each file copied beside itself first");
+		out = run(gui, code);
+		{
+			const std::shared_ptr<const pk::index> all = load(pack);
+			size_t with = 0, wrong = 0;
+			if (all)
+				for (const pk::entry &e : all->entries)
+				{
+					with += e.map(pk::kHeight) != nullptr;
+					wrong += (e.map(pk::kHeight) != nullptr) != (e.source_kind == pk::kSourceZone);
+				}
+			check(code == 0 && all && count_lines(pack_src(pack)) == 5 && with != 0 && wrong == 0, "the window again: gone on to all five DATs, heights on the scenery's textures only (" +
+				std::to_string(with) + ")");
+			const std::string p = text_of(pack + L"\\progress.txt");
+			check(p.find("texpack heights: finished") == 0, "progress.txt ends with the heights finished");
+		}
+		check(backups(settings) == 1 && backups(pivot) == 1, "a second time: nothing to change, no new copies");
+		run("verify --pack " + q(pack) + " --ffxi " + q(ffxi), code);
+		check(code == 0, "verify reads the window's pack");
+
+		// No settings file yet: one made as HiFi XI makes it; not when there are old World FX settings it would take
+		DeleteFileW(settings.c_str());
+		out = run("setup " + where, code);
+		check(code == 0 && text_of(settings).find("[textures]\r\npack=1\r\nheight=1") != std::string::npos && text_of(settings).find("preset=custom") != std::string::npos, "setup: no settings file yet: made");
+		DeleteFileW(settings.c_str());
+		write_text(game + L"\\bootloader\\ReShade.ini", "[FFXI_WORLDFX]\r\nGrass=1\r\n");
+		out = run("setup " + where, code);
+		check(code == 1 && !is_there(settings) && out.find("Start the game once") != std::string::npos, "setup: old World FX settings to take first: left to HiFi XI (" + last_line(out) + ")");
+		DeleteFileW((game + L"\\bootloader\\ReShade.ini").c_str());
+		write_text(settings, old_settings);
+
+		// The game running: setup refuses; the window waits for it to close
+		{
+			SetEnvironmentVariableW(L"FAKE_ESRGAN_MODE", nullptr);
+			started g = start(game_exe, L"", L"");
+			Sleep(500);
+			SetEnvironmentVariableW(L"FAKE_ESRGAN_MODE", nullptr);
+			out = run("setup " + where, code);
+			check(code == 4 && text_of(settings) == old_settings, "setup: the game running: refused, nothing changed (" + last_line(out) + ")");
+			started win = start(tool, wide(gui), ww + L"\\gui.out");
+			Sleep(4000);
+			const bool waited = WaitForSingleObject(win.process, 0) == WAIT_TIMEOUT && text_of(settings) == old_settings && text_of(pack + L"\\progress.txt").find("state: paused") != std::string::npos;
+			check(waited, "the window: the game running: it waits");
+			TerminateProcess(g.process, 0);
+			finish(g, 5000);
+			code = finish(win, 120000);
+			check(code == 0 && text_of(settings).find("pack=1") != std::string::npos, "the window: the game closed: it goes on and sets up");
+		}
+
+		// Closed while it works: the child stops too, and the pack can be gone on with
+		{
+			remove_tree(pack);
+			SetEnvironmentVariableW(L"FAKE_ESRGAN_MODE", L"hang");
+			started win = start(tool, wide(gui), ww + L"\\gui.out");
+			bool upscaling = false;
+			for (int i = 0; i < 150 && !upscaling; ++i)
+			{
+				Sleep(200);
+				upscaling = text_of(pack + L"\\progress.txt").find("upscaling") != std::string::npos;
+			}
+			HWND h = nullptr;
+			while ((h = FindWindowExW(nullptr, h, L"hifixi-texpack", nullptr)) != nullptr)
+			{
+				DWORD pid = 0;
+				GetWindowThreadProcessId(h, &pid);
+				if (pid == GetProcessId(win.process))
+					break;
+			}
+			if (h != nullptr)
+				PostMessageW(h, WM_COMMAND, 104, 0); // (Stop)
+			code = finish(win, 60000);
+			SetEnvironmentVariableW(L"FAKE_ESRGAN_MODE", nullptr);
+			check(upscaling && h != nullptr && code == 3 && !is_there(pack + L"\\stop"), "the window: Stop ends it, no stop file left (exit " + std::to_string(code) + ")");
+			HANDLE lock = CreateFileW((pack + L"\\pack.lock").c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS, FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+			check(lock != INVALID_HANDLE_VALUE, "nothing it started still holds the pack");
+			if (lock != INVALID_HANDLE_VALUE)
+				CloseHandle(lock);
+			out = run(gui, code);
+			check(code == 0 && count_lines(pack_src(pack)) == 5, "the window: goes on after Stop");
+		}
+	}
 }
 
 int main(int argc, char **argv)
@@ -1967,11 +2126,23 @@ int main(int argc, char **argv)
 	root = root.substr(0, root.find_last_of(L'\\'));
 	tool = root + L"\\build\\hifixi-texpack.exe";
 	work = root + L"\\build\\test\\texpack";
+	// (a part run alone has its own work folder: parts can run at the same time. convert: all but heights and window)
+	const std::string part = argc > 1 ? argv[1] : "";
+	if (!part.empty())
+		work += L"-" + wide(part);
 	// (texpack_test make: only make's tests, no convert pack to compare the models' tags with)
 	if (argc > 1 && std::string(argv[1]) == "make")
 	{
 		make_folders(work);
 		make_tests(nullptr);
+		std::printf("texpack_test: %d passed, %d failed\n", passes, failures);
+		return failures;
+	}
+	// (texpack_test window: only the window's and setup's tests)
+	if (argc > 1 && std::string(argv[1]) == "window")
+	{
+		make_folders(work);
+		window_tests();
 		std::printf("texpack_test: %d passed, %d failed\n", passes, failures);
 		return failures;
 	}
@@ -2519,7 +2690,11 @@ int main(int argc, char **argv)
 	make_tests(a);
 
 	// ---- heights (M9)
-	heights_tests();
+	if (part != "convert")
+	{
+		heights_tests();
+		window_tests();
+	}
 
 	std::printf("texpack_test: %d passed, %d failed\n", passes, failures);
 	return failures;

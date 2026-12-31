@@ -17,6 +17,8 @@
  *   hifixi-texpack heights --pack <pack folder> [--ffxi ...] [--ashita ...] [--kind zone|model] [--only <rel> ...]
  *                          [--height-scale half|full|game] [--limit N] [--threads N] [--batch-mtexels N] [--redo]
  *                          [--no-wait] [--ignore-game] [--reserve-gb N] (tests: --game-names, --game-poll-s, --game-quiet-s)
+ *   hifixi-texpack [gui]   [--ashita <folder>]                      (tests: make's options too, --yes starts at once)
+ *   hifixi-texpack setup   [--ashita <folder>] [--ignore-game]
  *   hifixi-texpack get-upscaler [--yes] [--dir <folder>]          (tests: [--url file:///...])
  *   hifixi-texpack verify  --pack <folder> [--soul] [--ffxi ...] [--threads N] [--soul-mean X] [--soul-p99 X]
  *                          [--alpha-mean X] [--alpha-p99 X] [--worst N]
@@ -99,6 +101,9 @@
  *   its key (found in the game's folder), so convert makes it again.
  * prune: entries no DAT of pack.src has any more are dropped; the lines of DATs gone or changed are taken out (convert
  *   does them again). A DAT that can't be read stops it, and so do more than 1% of them gone (the wrong folder?).
+ * setup (setup.cpp): the pack in <Ashita>\bootloader\hifixi-pack turned on in HiFi XI's settings with its relief, and the
+ *   old hifi-textures overlay taken out of XIPivot's list; the game closed.
+ * gui (gui.cpp; also with no command at all): a window with one button that does get-upscaler, make, heights and setup.
  * Without --ffxi, prune, verify and stats take a game folder from the registry only when dats.tsv's sizes match it.
  *
  * Exit codes: 0 done, 1 refused or failed (verify: an entry failed), 2 usage, 3 stopped by the stop file, 4 the game
@@ -342,6 +347,8 @@ namespace hifi::texpack
 	{
 		std::printf(
 			"hifixi-texpack: HiFi XI's texture pack from the player's own files (docs\\texture-pack-plan.md)\n"
+			"  (none), gui: the window that makes the pack and sets it up [--ashita <folder>]\n"
+			"  setup   [--ashita <folder>] [--ignore-game]\n"
 			"  convert --out <pack> [--ffxi <FINAL FANTASY XI>] [--overlay <hifi-textures>] [--lists <work\\all>]\n"
 			"          [--ashita <folder>] [--ffximain <file>] [--kind zone|model] [--only <rel> ...]\n"
 			"          [--limit N] [--threads N] [--redo] [--reserve-gb N] [--ignore-game]\n"
@@ -2294,7 +2301,9 @@ int wmain(int argc, wchar_t **argv)
 {
 	using namespace hifi::texpack;
 	options o;
-	if (!parse(argc, argv, o))
+	if (argc < 2)
+		o.command = "gui";
+	else if (!parse(argc, argv, o))
 	{
 		usage();
 		return kUsage;
@@ -2319,6 +2328,10 @@ int wmain(int argc, wchar_t **argv)
 		code = get_upscaler(o);
 	else if (o.command == "heights")
 		code = heights(o);
+	else if (o.command == "setup")
+		code = set_up(o);
+	else if (o.command == "gui")
+		code = gui(o);
 	else
 		usage();
 	if (g_log != nullptr)

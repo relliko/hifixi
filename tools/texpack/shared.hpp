@@ -221,6 +221,8 @@ namespace hifi::texpack
 	int make(options &o);         // make.cpp
 	int get_upscaler(options &o); // fetch.cpp
 	int heights(options &o);      // heights.cpp
+	int set_up(options &o);       // setup.cpp
+	int gui(options &o);          // gui.cpp: the window
 	// (fetch.cpp) The HDCube model that ships beside the tool (<tool folder>\models-hdcube: realesrgan-hdcube-x4.param,
 	// .bin and PROVENANCE.txt) copied into an upscaler folder's models\, each file's SHA-256 checked first: get-upscaler
 	// does it after the download, make when the upscaler folder lacks it. false (why) when it isn't there or differs
