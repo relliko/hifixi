@@ -74,6 +74,7 @@ def main():
     ap.add_argument('--starter')
     ap.add_argument('--d3d8')
     ap.add_argument('--cache', default=os.path.join(ROOT, 'build', 'd3d8', 'd3d8-shader-cache'))
+    ap.add_argument('--texpack')
     args = ap.parse_args()
     files = [(os.path.join(ROOT, src), dst) for src, dst in FILES]
     files = [(args.plugin if dst == 'plugins/hifixi.dll' and args.plugin else args.starter if dst == 'bootloader/dxgi.dll' and args.starter else
@@ -85,6 +86,12 @@ def main():
             full = os.path.join(args.cache, name)
             if os.path.isfile(full):
                 files.append((full, 'bootloader/d3d8-shader-cache/' + name))
+    # (the texture tool, laid out by tools/lay_texpack.py: everything in it)
+    if args.texpack:
+        for folder, _, names in os.walk(args.texpack):
+            for name in sorted(names):
+                full = os.path.join(folder, name)
+                files.append((full, 'bootloader/hifixi-texpack/' + os.path.relpath(full, args.texpack).replace('\\', '/')))
     os.makedirs(args.out, exist_ok=True)
     path = os.path.join(args.out, 'hifixi-v%s.zip' % args.version.lstrip('v'))
     check_no_game_data(files)

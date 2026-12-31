@@ -2083,6 +2083,40 @@ namespace
 			check(code == 0 && text_of(settings).find("pack=1") != std::string::npos, "the window: the game closed: it goes on and sets up");
 		}
 
+		// run, for HiFi XI's menu: the same with no window, how far it is in making.txt; the stop file stops it; while the game
+		// runs and told to work beside it, it makes the pack and leaves setting up to HiFi XI
+		{
+			remove_tree(pack);
+			write_text(settings, old_settings);
+			const std::string args = "run" + gui.substr(std::string("gui --yes").size());
+			SetEnvironmentVariableW(L"FAKE_ESRGAN_MODE", L"hang");
+			started r = start(tool, wide(args), ww + L"\\run.out");
+			bool upscaling = false;
+			for (int i = 0; i < 150 && !upscaling; ++i)
+			{
+				Sleep(200);
+				upscaling = text_of(pack + L"\\progress.txt").find("upscaling") != std::string::npos;
+			}
+			Sleep(700);
+			const bool said = text_of(pack + L"\\making.txt").find("state: making") == 0;
+			out = run(args, code);
+			check(code == 1 && out.find("being made already") != std::string::npos, "run: a second one refused");
+			write_text(pack + L"\\stop", "");
+			code = finish(r, 60000);
+			SetEnvironmentVariableW(L"FAKE_ESRGAN_MODE", nullptr);
+			check(upscaling && said && code == 3 && text_of(pack + L"\\making.txt").find("state: stopped") == 0 && !is_there(pack + L"\\stop"), "run: says how far it is; the stop file stops it");
+			started g = start(game_exe, L"", L"");
+			Sleep(500);
+			out = run(args + "--ignore-game", code);
+			check(code == 0 && text_of(pack + L"\\making.txt").find("state: done") == 0 && count_lines(pack_src(pack)) == 5 && text_of(settings) == old_settings,
+				"run beside the game: goes on to the whole pack, HiFi XI's settings left to HiFi XI (" + last_line(out) + ")");
+			TerminateProcess(g.process, 0);
+			finish(g, 5000);
+			out = run(args, code);
+			check(code == 0 && text_of(settings).find("pack=1") != std::string::npos, "run with the game closed: set up too");
+			write_text(settings, old_settings);
+		}
+
 		// Closed while it works: the child stops too, and the pack can be gone on with
 		{
 			remove_tree(pack);

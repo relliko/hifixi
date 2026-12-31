@@ -33,6 +33,7 @@
 
 #include <windows.h>
 #include "pack_module.hpp"
+#include "maker.hpp"
 #include "memwatch.hpp"
 #include "pack.hpp"
 #include "packoptions.hpp"
@@ -122,6 +123,9 @@ namespace hifi::pack
 			uint8_t bake_logged = mw::kBakeNotChecked;
 			// (M7: a pack being made here, build_line of memwatch's last read; "" none. Logged as it appears)
 			std::string build;
+			// (the menu's making and deleting: maker.hpp)
+			uint32_t made_seen = 0;        // (maker's finished, as last dealt with)
+			bool removing = false;         // (a delete asked of maker, the folder not looked for again yet)
 		};
 		state g;
 
@@ -134,7 +138,7 @@ namespace hifi::pack
 		std::atomic<uint32_t> g_epoch { 0 }, g_starts { 0 };
 		std::atomic<uint64_t> g_io { 0 };
 		std::atomic<int> g_force_quiet { -1 };
-		std::atomic<bool> g_overlay_listed { false };
+		std::atomic<bool> g_overlay_listed { false }, g_ask_delete { false };
 		std::atomic<ID3D12Device *> g_device_in_use { nullptr };
 		// (constant-initialized: add_consumer may run in another file's static init)
 		consumer g_consumers[kMaxConsumers];
@@ -679,7 +683,8 @@ namespace hifi::pack
 				{
 					status.push_back("textures: no texture pack on this PC (" + folder + ")");
 					// (a pack being made says so below instead)
-					if (g.build.empty())
+					// (with the texture tool in HiFi XI's folder the menu has its own buttons)
+					if (g.build.empty() && maker::read().s == maker::state::no_tool)
 						menu.push_back("No texture pack yet. You can use a pack you already have (put it in bootloader\\hifixi-pack) or make one on this PC "
 							"with hifixi-enhanced-textures: github.com/relliko/hifixi-enhanced-textures");
 					break;
@@ -718,7 +723,9 @@ namespace hifi::pack
 			if (!g.build.empty())
 			{
 				status.push_back("textures: " + g.build);
-				menu.push_back(g.build);
+				// (made from this menu: its bar says it)
+				if (maker::read().s == maker::state::no_tool)
+					menu.push_back(g.build);
 			}
 			if (g.m == mode::on)
 			{
@@ -799,7 +806,8 @@ namespace hifi::pack
 			if (folder_there)
 			{
 				std::snprintf(line, sizeof(line), "To remove the texture pack: turn it off, then delete the hifixi-pack folder (%.1f GB).", gigabytes(g.folder_bytes));
-				menu.push_back(line);
+				if (maker::read().s == maker::state::no_tool)
+					menu.push_back(line);
 			}
 			// (M1's: the game's memory as the pack needs it)
 			if (v.status_at != 0)
@@ -820,6 +828,36 @@ namespace hifi::pack
 			g_menu = std::move(menu);
 		}
 
+		// The pack made or deleted from the menu: once made whole it's turned on and opened, without a restart; before a
+		// delete it's turned off, so its files are let go of
+		void follow_maker()
+		{
+			if (g_ask_delete.exchange(false))
+			{
+				game::set_option_on("textures", "pack", false);
+				step();
+				maker::remove();
+				g.removing = true;
+				log(0, "texture pack: turned off, to be deleted");
+				return; // (maker's answer is of before: looked at from the next update on)
+			}
+			const maker::view m = maker::read();
+			if (g.removing && m.s != maker::state::deleting && (!m.pack || m.s == maker::state::failed))
+			{
+				g.removing = false;
+				look();
+				log(m.pack ? 1 : 0, m.pack ? "texture pack: not all of it could be deleted" : "texture pack: deleted");
+			}
+			if (m.finished != g.made_seen)
+			{
+				g.made_seen = m.finished;
+				game::set_option_on("textures", "pack", true);
+				game::set_option_on("textures", "height", true);
+				log(0, "texture pack: made whole: turned on");
+				reload();
+			}
+		}
+
 		void update(double)
 		{
 			// (the probes on their own thread from the first update on: nothing of them on the game's)
@@ -832,7 +870,9 @@ namespace hifi::pack
 			{
 				look();
 				g.looked = true;
+				maker::begin(backend::folder());
 			}
+			follow_maker();
 			io();
 			gpu_crash::video_memory(g.device, g.vram, g.budget); // (its adapter kept: cheap every half second)
 			g.vram_peak = std::max(g.vram_peak, g.vram);
@@ -916,6 +956,8 @@ namespace hifi::pack
 			}
 			mw::stop();
 			mw::set_pack_folder(L"");
+			maker::stop_thread(); // (a pack being made goes on)
+			g_ask_delete.store(false);
 			// (the plugin loaded again finds the DLL as it left it: everything from the start, the streamer started again at
 			// the next enable, one more ring's address space, once)
 			g = state {};
@@ -977,9 +1019,34 @@ namespace hifi::pack
 					g_folder_exists.load() ? "textures: looked for again (off: nothing opened)" : "textures: no texture pack on this PC (" + narrow(g.folder) + ")");
 				return true;
 			}
+			if (what == "make" || what == "stop" || what == "delete")
+			{
+				const maker::view m = maker::read();
+				if (m.s == maker::state::no_tool)
+					out.push_back("textures: the texture tool isn't in HiFi XI's folder (bootloader\\hifixi-texpack): install HiFi XI's whole zip again");
+				else if (what == "make")
+				{
+					const bool beside = game::option_on("textures", "make_beside", opt::kMakeBesideByDefault);
+					maker::start(beside);
+					out.push_back(beside ? "textures: making them now, while you play" : "textures: they're made once you close the game (leave the PC on)");
+				}
+				else if (what == "stop")
+				{
+					maker::stop();
+					out.push_back("textures: stopping; what's made is kept");
+				}
+				else if (args.size() >= 3 && args[2] == "yes")
+				{
+					ask_delete();
+					out.push_back("textures: turned off, and deleted");
+				}
+				else
+					out.push_back("textures: this deletes the texture pack; making it again takes as long as the first time. /hifi textures delete yes does it");
+				return true;
+			}
 			if (what != "status")
 			{
-				out.push_back("textures: /hifi textures [status|on|off|compare|reload]");
+				out.push_back("textures: /hifi textures [status|on|off|compare|reload|make|stop|delete]");
 				return true;
 			}
 			out = status();
@@ -1023,6 +1090,8 @@ namespace hifi::pack
 		std::lock_guard<std::mutex> lock(g_text_mutex);
 		return g_menu;
 	}
+
+	void ask_delete() { g_ask_delete.store(true); }
 
 	std::string folder_text()
 	{

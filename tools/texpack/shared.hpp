@@ -104,6 +104,7 @@ namespace hifi::texpack
 		// get-upscaler (fetch.cpp): --yes (no question), --dir (where; default <exe folder>\upscaler), --url (tests: a
 		// file:// URL in place of the official one; the size and SHA-256 checked are always the official file's)
 		bool yes = false;
+		bool headless = false; // (run)
 		std::wstring dir, url;
 	};
 
@@ -223,6 +224,8 @@ namespace hifi::texpack
 	int heights(options &o);      // heights.cpp
 	int set_up(options &o);       // setup.cpp
 	int gui(options &o);          // gui.cpp: the window
+	int run_all(options &o);      // gui.cpp: run, the window's steps without it
+	constexpr const wchar_t *kRunning = L"Local\\hifixi-texpack-run"; // (held by run while it works: maker.cpp looks for it)
 	// (fetch.cpp) The HDCube model that ships beside the tool (<tool folder>\models-hdcube: realesrgan-hdcube-x4.param,
 	// .bin and PROVENANCE.txt) copied into an upscaler folder's models\, each file's SHA-256 checked first: get-upscaler
 	// does it after the download, make when the upscaler folder lacks it. false (why) when it isn't there or differs

@@ -18,6 +18,7 @@
  *                          [--height-scale half|full|game] [--limit N] [--threads N] [--batch-mtexels N] [--redo]
  *                          [--no-wait] [--ignore-game] [--reserve-gb N] (tests: --game-names, --game-poll-s, --game-quiet-s)
  *   hifixi-texpack [gui]   [--ashita <folder>]                      (tests: make's options too, --yes starts at once)
+ *   hifixi-texpack run     [--ashita <folder>] [--ignore-game]      (the window's steps with no window: HiFi XI's menu)
  *   hifixi-texpack setup   [--ashita <folder>] [--ignore-game]
  *   hifixi-texpack get-upscaler [--yes] [--dir <folder>]          (tests: [--url file:///...])
  *   hifixi-texpack verify  --pack <folder> [--soul] [--ffxi ...] [--threads N] [--soul-mean X] [--soul-p99 X]
@@ -2330,6 +2331,8 @@ int wmain(int argc, wchar_t **argv)
 		code = heights(o);
 	else if (o.command == "setup")
 		code = set_up(o);
+	else if (o.command == "run")
+		code = run_all(o);
 	else if (o.command == "gui")
 		code = gui(o);
 	else

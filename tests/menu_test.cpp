@@ -28,6 +28,7 @@
 #include "../src/backend/backend.hpp"
 #include "../src/game/game.hpp"
 #include "../src/host/passes.hpp"
+#include "../src/pack/maker.hpp"
 #include "../src/pack/memwatch.hpp"
 #include "../src/pack/pack_module.hpp"
 #include "../src/render/worldfx_core.hpp"
@@ -133,6 +134,7 @@ namespace
 		};
 		g.slider_int = [](const char *label, int *, int, int) { fake::widget(label); return false; };
 		g.color_edit3 = [](const char *label, float *) { fake::widget(label); return false; };
+		g.progress = [](float, const char *words) { fake::widget(words); };
 		g.input_text = [](const char *, const char *hint, char *buffer, size_t size) {
 			fake::drawn.push_back(std::string("input ") + hint);
 			if (fake::type_into.empty() || fake::type_into != hint)
@@ -671,6 +673,69 @@ int main()
 		textures->update(1.3);
 		draw();
 		check(fake::has(steps) && !fake::has("Making the texture pack"), "progress.txt gone: the steps again");
+
+		// (the texture tool in HiFi XI's folder: the menu's own buttons. The tool here is a file that can't run: what it does
+		// is maker_test's)
+		{
+			namespace mk = hifi::pack::maker;
+			const std::wstring tool = folder + L"hifixi-texpack";
+			CreateDirectoryW(tool.c_str(), nullptr);
+			write_text(tool + L"\\hifixi-texpack.exe", "not a program");
+			auto until = [&](auto f) {
+				for (int i = 0; i < 100 && !f(); ++i)
+					Sleep(50);
+				return f();
+			};
+			until([] { return mk::read().s == mk::state::idle && !mk::read().pack; });
+			textures->update(1.32);
+			bool ok = draw();
+			check(ok && fake::has("Make the textures") && fake::has("Keep making them while I play") && !fake::has(steps) && !fake::has("Delete the textures"),
+				"the texture tool there, no pack: a button to make them, in the steps' place; nothing to delete");
+			fake::click = "Make the textures";
+			draw();
+			fake::click = "";
+			until([] { return mk::read().s == mk::state::failed; });
+			draw();
+			check(fake::has("That didn't work: Windows couldn't start hifixi-texpack.exe"), "  a tool that can't start: said");
+			write_text(pack + L"pack.idx", "not read: pack=0");
+			write_text(pack + L"making.txt", "state: stopped\r\npercent: 40\r\neta_s: -1\r\ntitle: Stopped\r\ndetail: \r\n");
+			write_text(folder + L"hifixi-pack\\mine.txt", "mine");
+			mk::stop_thread();
+			mk::begin(folder);
+			until([] { return mk::read().s == mk::state::stopped; });
+			draw();
+			check(fake::has("The textures are partly made.") && fake::has("Continue") && fake::has("Delete the textures"), "  half made: Continue and Delete");
+			hifi::backend::set_option("textures", "pack", "1");
+			fake::click = "Delete the textures";
+			draw();
+			fake::click = "";
+			draw();
+			const bool asks = fake::has("Yes, delete 0.0 GB") && fake::has("Keep them");
+			textures->update(1.33);
+			check(asks && GetFileAttributesW((pack + L"pack.idx").c_str()) != INVALID_FILE_ATTRIBUTES, "  Delete asks first: nothing deleted yet");
+			fake::click = "Keep them";
+			draw();
+			fake::click = "";
+			draw();
+			check(fake::has("Delete the textures") && !fake::has("Keep them"), "  Keep them: back as it was");
+			fake::click = "Delete the textures";
+			draw();
+			fake::click = "Yes, delete 0.0 GB";
+			draw();
+			fake::click = "";
+			textures->update(1.34);
+			until([] { return mk::read().s == mk::state::idle && !mk::read().pack; });
+			textures->update(1.35);
+			draw();
+			check(GetFileAttributesW((pack + L"pack.idx").c_str()) == INVALID_FILE_ATTRIBUTES && GetFileAttributesW((pack + L"mine.txt").c_str()) != INVALID_FILE_ATTRIBUTES &&
+					option() == "0" && fake::has("Make the textures"), "  Yes: turned off and deleted, a file that isn't the pack's kept");
+			DeleteFileW((pack + L"mine.txt").c_str());
+			DeleteFileW((tool + L"\\hifixi-texpack.exe").c_str());
+			RemoveDirectoryW(tool.c_str());
+			until([] { return mk::read().s == mk::state::no_tool; });
+			textures->update(1.36);
+			command("reload");
+		}
 
 		CreateDirectoryW(pack.c_str(), nullptr);
 		write_text(pack + L"pack.idx", "not read: pack=0"); // (only looked for: with pack=0 nothing opens it)

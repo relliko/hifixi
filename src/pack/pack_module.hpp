@@ -28,6 +28,8 @@ namespace hifi::pack
 	// The menu's lines under "Use the texture pack" (what was found, this area, memory, pauses, how to remove it; with
 	// no pack, how to get one; a pack being made, how far it is)
 	std::vector<std::string> menu_lines();
+	// The pack turned off, then deleted (maker::remove), at the next update: the menu's and /hifi textures delete's
+	void ask_delete();
 	// The pack's folder for the menu's Files list ("" before the module's first update)
 	std::string folder_text();
 

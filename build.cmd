@@ -79,7 +79,7 @@ rem says), the streamer and the pack's reader, the memory watch and the reports,
 rem (src\zone\zonepack: docs\texture-pack\zones.md) and the characters' (src\chars\charpack:
 rem docs\texture-pack\characters.md), and the plugin's wiring of the two (src\plugin\pack_wiring: main.cpp and
 rem packjoin_test call it))
-set "PASSES_PACK=src\pack\memwatch.cpp src\pack\pack_module.cpp src\pack\stream.cpp src\pack\pack.cpp src\pack\validate.cpp src\pack\hash.cpp src\zone\zonepack.cpp src\chars\charpack.cpp src\plugin\pack_wiring.cpp"
+set "PASSES_PACK=src\pack\memwatch.cpp src\pack\pack_module.cpp src\pack\maker.cpp src\pack\stream.cpp src\pack\pack.cpp src\pack\validate.cpp src\pack\hash.cpp src\zone\zonepack.cpp src\chars\charpack.cpp src\plugin\pack_wiring.cpp"
 rem (what a test that streams zone textures links besides the zone's own files: the streamer, the reader, the glue and
 rem both loaders it asks)
 set "PACK_ZONES=src\pack\stream.cpp src\pack\pack.cpp src\pack\validate.cpp src\pack\hash.cpp src\pack\pack_write.cpp src\pack\bc2.cpp src\zone\zonepack.cpp"

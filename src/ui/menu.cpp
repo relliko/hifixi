@@ -7,7 +7,9 @@
 #include "../game/feed.hpp"
 #include "../game/hifps/exp.hpp"
 #include "../game/hifps/step.hpp"
+#include "../pack/maker.hpp"
 #include "../pack/pack_module.hpp"
+#include "../pack/packoptions.hpp"
 #include "../render/worldfx_core.hpp"
 #include "../upscale/upscale.hpp"
 #include <algorithm>
@@ -527,6 +529,93 @@ namespace hifi::ui
 			worldfx::draw_status(u);
 		}
 
+		// The texture pack made, stopped, gone on with and deleted (src/pack/maker): what the thread there last saw
+		bool g_delete_asked = false;
+		void draw_maker(const gui &g)
+		{
+			using pack::maker::state;
+			const pack::maker::view m = pack::maker::read();
+			if (m.s == state::no_tool)
+				return;
+			const bool busy = m.s == state::starting || m.s == state::making || m.s == state::waiting || m.s == state::stopping;
+			bool beside = pack::options::kMakeBesideByDefault;
+			if (std::string v; backend::option("textures", "make_beside", v) && !v.empty())
+				beside = v != "0";
+			g.push_id("texture-maker");
+			if (busy)
+			{
+				g_delete_asked = false;
+				g.text_wrapped(m.s == state::stopping ? "Stopping. What's made is kept." : m.s == state::starting ? "Starting..." : m.title.c_str());
+				char words[96];
+				if (m.percent < 0.0)
+					std::snprintf(words, sizeof(words), "%s", m.s == state::waiting ? "Waiting" : "Working");
+				else if (m.eta_s >= 0.0 && m.s == state::making)
+					std::snprintf(words, sizeof(words), "%.0f%%, about %s left", m.percent, pack::duration_text(m.eta_s).c_str());
+				else
+					std::snprintf(words, sizeof(words), "%.0f%%", m.percent);
+				g.progress(float(std::max(0.0, m.percent) / 100.0), words);
+				if (m.s == state::waiting)
+					g.text_wrapped("They're made once you close the game. Leave the PC on: it carries on by itself.");
+				else if (!m.detail.empty() && m.s != state::stopping)
+					g.text_wrapped(m.detail.c_str());
+				g.begin_disabled(m.s == state::stopping);
+				if (g.button("Stop"))
+					pack::maker::stop();
+				g.end_disabled();
+				g.tooltip("What's made is kept: Continue goes on from there.");
+			}
+			else
+			{
+				if (m.s == state::failed)
+					g.text_wrapped((m.title + ": " + m.detail).c_str());
+				else if (m.s == state::stopped)
+					g.text_wrapped("The textures are partly made.");
+				else if (m.s == state::deleting)
+					g.text_wrapped("Deleting the textures...");
+				else if (!m.pack)
+					g.text_wrapped("Make sharper textures on this PC, from your own game files. It takes about 45 minutes on a fast graphics card, "
+						"longer on a slower one, and about 17 GB of free disk space while it works (7 GB once it's done).");
+				const bool half = m.s == state::stopped || (m.s == state::failed && m.pack);
+				g.begin_disabled(m.s == state::deleting);
+				if (g.button(half ? "Continue" : m.pack ? "Update the textures" : "Make the textures"))
+				{
+					g_delete_asked = false;
+					pack::maker::start(beside);
+				}
+				g.tooltip(half ? "Goes on from where it stopped." : m.pack ? "Makes only what changed since: after a game update, say." : "Made in the background, then turned on by itself.");
+				if (m.pack)
+				{
+					g.same_line();
+					if (!g_delete_asked)
+					{
+						if (g.button("Delete the textures"))
+							g_delete_asked = true;
+						g.tooltip("Asks first.");
+					}
+					else
+					{
+						char words[64];
+						std::snprintf(words, sizeof(words), "Yes, delete %.1f GB", double(m.bytes) / 1073741824.0);
+						if (g.button(words))
+						{
+							g_delete_asked = false;
+							pack::ask_delete();
+						}
+						g.same_line();
+						if (g.button("Keep them"))
+							g_delete_asked = false;
+						g.text_wrapped("The game's own textures come back at once. Making these again takes as long as the first time.");
+					}
+				}
+				g.end_disabled();
+				if (g.checkbox("Keep making them while I play", &beside))
+					backend::set_option("textures", "make_beside", beside ? "1" : "0");
+				g.tooltip("Off: they're made once you close the game. On: they're made beside it, so expect fewer frames and hitches, and a longer wait. "
+					"Not a good idea when the graphics card is short of memory.");
+			}
+			g.pop_id();
+		}
+
 		// The game's own effects HiFi XI leaves out, and what its game-side parts are doing (what the worldfx addon did)
 		void draw_game(const gui &g)
 		{
@@ -542,6 +631,7 @@ namespace hifi::ui
 			}
 			for (const std::string &line : pack::menu_lines())
 				g.text_wrapped(line.c_str());
+			draw_maker(g);
 			// The en-spell effect on your weapons ([chars] enspell, as /hifi enspell sets it; the plugin follows it every
 			// half second): the en-spell on you, off, or one held to look at it
 			heading(g, "En-spell effects");

@@ -117,6 +117,13 @@ namespace hifi::texpack
 
 		std::wstring upscaler_folder(const options &o) { return no_slash(o.upscaler.empty() ? exe_folder() + L"\\upscaler" : o.upscaler); }
 
+		// The upscaler there, with either model (make puts HDCube beside the program when only that is missing)
+		bool have_upscaler(const options &o)
+		{
+			const std::wstring f = upscaler_folder(o);
+			return upscale::missing_files(f).empty() || upscale::missing_files(f, L"realesrgan-hdcube-x4").empty();
+		}
+
 		struct child_result
 		{
 			int code = kFailed;
@@ -240,7 +247,9 @@ namespace hifi::texpack
 
 			// 1: the upscaler
 			const std::wstring upscaler = upscaler_folder(o);
-			if (!upscale::missing_files(upscaler).empty())
+			if (o.headless && !have_upscaler(o))
+				return finish(ending::failed, kFailed, L"Part of the texture tool is missing", L"Install HiFi XI's whole zip again.");
+			if (!have_upscaler(o))
 			{
 				status s;
 				s.title = L"Step 1 of 4: downloading the upscaler";
@@ -308,6 +317,10 @@ namespace hifi::texpack
 						full ? L"It needs about 17 GB free while it works; the finished pack is about 7 GB." : wide(r.last));
 				}
 			}
+
+			// (run: made while the game runs, HiFi XI turns the pack on itself, without a restart)
+			if (o.headless && o.ignore_game && !game_running(L"", &o.game_names).empty())
+				return finish(ending::done, kDone, L"Done", L"The new textures are made.");
 
 			// 4: set up, the game closed (HiFi XI and XIPivot read their files when it starts)
 			status s;
@@ -439,7 +452,7 @@ namespace hifi::texpack
 			setup::install in;
 			if (w.working || !look_at_folder(w, in))
 				return;
-			if (!w.o.yes && !upscale::missing_files(upscaler_folder(w.o)).empty() &&
+			if (!w.o.yes && !have_upscaler(w.o) &&
 				MessageBoxW(w.hwnd,
 					L"The textures are made bigger by Real-ESRGAN, a free program that isn't included here.\n\n"
 					L"Download it now from its authors' page on GitHub (43 MB)? The file is checked before it's used.\n\n"
@@ -608,6 +621,69 @@ namespace hifi::texpack
 			}
 			return DefWindowProcW(h, m, a, b);
 		}
+	}
+
+	// ---- run: the same steps with no window, for HiFi XI's menu (src\pack\maker.cpp). While it works it holds the mutex
+	// kRunning, and it says how far it is in the pack folder's making.txt; the stop file stops it. It outlives the game.
+	// (written beside it, then moved over it: a reader never sees half of it)
+	static bool replace_making(const std::wstring &pack, const std::string &text)
+	{
+		const std::wstring part = pack + L"\\making.new";
+		return bk::write_file(part, text.data(), text.size()) && MoveFileExW(part.c_str(), (pack + L"\\making.txt").c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
+	}
+
+	int run_all(options &o)
+	{
+		setup::install in;
+		std::string why;
+		if (!setup::find(!o.ashita.empty() ? o.ashita : setup::guess(), in, why))
+		{
+			say("%s", why.c_str());
+			return kFailed;
+		}
+		HANDLE only_one = CreateMutexW(nullptr, TRUE, kRunning);
+		if (only_one == nullptr || GetLastError() == ERROR_ALREADY_EXISTS)
+		{
+			say("The textures are being made already.");
+			return kFailed;
+		}
+		o.headless = true;
+		CreateDirectoryW(in.pack.c_str(), nullptr);
+		auto write = [&](const status &s) {
+			const char *state = s.end == ending::done ? "done" : s.end == ending::stopped ? "stopped" : s.end == ending::failed ? "failed" : s.waiting ? "waiting" : "making";
+			char head[96];
+			std::snprintf(head, sizeof(head), "state: %s\r\npercent: %.2f\r\neta_s: %.0f\r\n", state, s.percent, s.eta_s);
+			const std::string text = head + ("title: " + narrow(s.title)) + "\r\ndetail: " + narrow(s.detail) + "\r\n";
+			static std::string last;
+			if (text != last && replace_making(in.pack, text))
+				last = text;
+		};
+		status first;
+		first.title = L"Starting";
+		show(first);
+		write(first);
+		const std::wstring stop_file = in.pack + L"\\stop";
+		std::thread worker(work, o, in);
+		status s;
+		for (;;)
+		{
+			{
+				std::lock_guard<std::mutex> hold(g_lock);
+				s = g_status;
+			}
+			if (s.end != ending::none)
+				break;
+			write(s);
+			if (is_file(stop_file))
+				g_stop = true;
+			Sleep(300);
+		}
+		worker.join();
+		DeleteFileW(stop_file.c_str());
+		write(s);
+		say("%s: %s", narrow(s.title).c_str(), narrow(s.detail).c_str());
+		CloseHandle(only_one);
+		return s.code;
 	}
 
 	int gui(options &o)

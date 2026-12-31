@@ -23,6 +23,8 @@
 //   [textures] per_present_mb  record bytes the streamer starts in one present at most (0: no cap)
 //   [textures] parallax_depth  the parallax's depth, times the height record's span (kParallaxDepth)
 //   [textures] zone_delay_s    seconds after a zone-in before the pack streams (pack work stays off zoning's path)
+//   [textures] make_beside     textures made from the menu are made while the game runs too (the menu's "Keep making them
+//                              while I play"; maker.hpp). Off: they wait for the game to close
 // (material and surface: M10-M11's, not read yet)
 
 namespace hifi::pack::options
@@ -31,5 +33,6 @@ namespace hifi::pack::options
 	constexpr bool kZoneByDefault = true, kActorsByDefault = true, kCharsByDefault = true, kFsrBiasByDefault = true;
 	constexpr bool kHeightByDefault = true, kParallaxByDefault = false;
 	constexpr float kParallaxDepth = 1.0f;
+	constexpr bool kMakeBesideByDefault = false;
 	constexpr float kBudgetMb = 0.0f, kRingMb = 32.0f, kPerPresentMb = 64.0f, kZoneDelayS = 2.0f;
 }

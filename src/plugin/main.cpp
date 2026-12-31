@@ -325,6 +325,7 @@ namespace
 			x.slider_float = [](const char *label, float *v, float low, float high, const char *format) { return g_gui->SliderFloat(label, v, low, high, format); };
 			x.slider_int = [](const char *label, int *v, int low, int high) { return g_gui->SliderInt(label, v, low, high); };
 			x.color_edit3 = [](const char *label, float rgb[3]) { return g_gui->ColorEdit3(label, rgb, ImGuiColorEditFlags_NoInputs); };
+			x.progress = [](float fraction, const char *words) { g_gui->ProgressBar(fraction, ImVec2(-1.0f, 0.0f), words); };
 			x.input_text = [](const char *id, const char *hint, char *buffer, size_t size) { return g_gui->InputTextWithHint(id, hint, buffer, size); };
 			x.begin_combo = [](const char *id, const char *preview) { return g_gui->BeginCombo(id, preview, 0); };
 			x.end_combo = [] { g_gui->EndCombo(); };

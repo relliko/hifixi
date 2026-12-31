@@ -48,6 +48,8 @@ namespace hifi::ui
 		bool (*begin_context)(const char *id) = nullptr;
 		void (*end_popup)() = nullptr;
 		// The tooltip for the item just drawn, while the mouse is over it
+		// (a bar as wide as the window, 0 to 1, its words on it)
+		void (*progress)(float fraction, const char *words) = nullptr;
 		void (*tooltip)(const char *text) = nullptr;
 		// An Ashita command, as typed (/hifps)
 		void (*command)(const char *text) = nullptr;
