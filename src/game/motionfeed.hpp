@@ -34,6 +34,13 @@ namespace hifi::game::motionfeed
 	// One model's first skeleton: its bones corrected in place (true), or left as they are, bit for bit. node: the
 	// skeleton instance, sk2: the skeleton's resource, matrix: what the model was posed with (addresses in the game)
 	bool apply(uintptr_t actor, uintptr_t node, uintptr_t sk2, uintptr_t matrix, chars::bone *bones, uint32_t count, uint32_t seq);
+	// Your weapon drawn while you aren't fighting (/hifi weapon): in HiFi XI's own copy of your bones only, as the game does
+	// it in a fight (what the main hand's and the off hand's items hang from, actor +0x87E and +0x888, put on the grips,
+	// attachment slots 0x7F and 0x7E). The game isn't told: no battle music, and engaging draws it with its own lock
+	void set_weapon(bool out);
+	bool weapon();
+	// Before apply(), whether that's on or not. False: the bones as they were
+	bool hold_weapon(uintptr_t actor, uintptr_t sk2, chars::bone *bones, uint32_t count);
 	// How far this frame's correction took the actor's main hand (attachment slot 0x7F): from the game's place to the drawn
 	// one, rows 0-3, x y z each, on row vectors in the world. False when the actor isn't corrected in this frame
 	bool hand_move(uintptr_t actor, float rows[12]);

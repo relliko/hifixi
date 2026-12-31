@@ -314,7 +314,10 @@ namespace scenes
 				}
 			}
 			for (uint32_t k = 2; k < sk.bones; ++k) // (the hips are moved from the root on purpose)
-				{
+			{
+				// (what the hands may hold goes with the hand, not with the torso it hangs from: motion_test's test_grip)
+				if (std::find(sk.slot + mo::kItemFirst, sk.slot + mo::kItemLast + 1, int16_t(k)) != sk.slot + mo::kItemLast + 1)
+					continue;
 				// (the game parks some bones 100,000 yalms away: a float has no millimetres there)
 				const float long_as = apart(game[k], game[sk.parent[k]]) * scale;
 				m.bone = std::max<double>(m.bone, std::fabs(apart(c[k], c[sk.parent[k]]) - long_as) - long_as * 1e-6f);

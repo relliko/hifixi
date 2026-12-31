@@ -943,6 +943,44 @@ namespace
 		}
 	}
 
+	// A weapon in the hand stays in it. The game hangs it from the torso and puts it on the hand's place (slots 0x70-0x7D
+	// on 0x7F and 0x7E): corrected each by its own way, they came up to 10 cm apart
+	void test_grip()
+	{
+		for (const want_body &w : kBodies)
+		{
+			mo::skeleton sk;
+			mo::body b;
+			if (!load_body(w.name, sk, b))
+				continue;
+			int held = 0;
+			double off = 0, turn = 0;
+			for (const char *scene : { "duel", "moving", "hill" })
+			{
+				recording r;
+				if (!r.load(kRecordings + "in_" + w.name + "_" + scene + ".bin"))
+					continue;
+				const scenes::ground g(scene);
+				auto s = std::make_unique<mo::state>();
+				std::memset(s.get(), 0, sizeof(*s));
+				std::vector<mo::bone> out(r.bones);
+				for (uint32_t f = 0; f < r.steps; f += 2)
+				{
+					mo::input in;
+					r.fill(f, in);
+					in.sk = &sk, in.b = &b, in.ground = &g, in.dt = f ? 1.0 / 60 : 0.0;
+					if (!mo::adjust(*s, in, mo::options(), out.data()))
+						continue;
+					for (const int grip : { sk.slot[0x7F], sk.slot[0x7E] })
+						for (int k = 0x70; k <= 0x7D; ++k)
+							if (const int d = sk.slot[k]; d > 0 && apart(in.pose[d], in.pose[grip]) < 0.001f && angle(in.pose[d], in.pose[grip]) < 0.2f)
+								held++, off = std::max<double>(off, apart(out[d], out[grip])), turn = std::max<double>(turn, angle(out[d], out[grip]));
+				}
+			}
+			check(held > 100 && off < 0.0015 && turn < 0.4, std::string(w.name) + ": what the hands hold is " + num(off * 100, 2) + " cm and " + num(turn, 1) + " degrees from them at most (" + std::to_string(held) + " times)");
+		}
+	}
+
 	// What isn't in use, a gun in a sword fight, the game has under the ground, where a hillside shows it (Alex, 2026-12-31):
 	// it's shrunk to nothing there, and whole wherever it's seen
 	void test_parked()
@@ -981,6 +1019,21 @@ namespace
 					}
 				}
 			}
+			// (each of the places an item may hang from, whatever that hangs from itself: the Elvaan man's from the hips)
+			int left = 0;
+			for (uint32_t k = mo::kItemFirst; k <= mo::kItemLast; ++k)
+			{
+				const uint32_t item = uint32_t(sk.slot[k]);
+				std::vector<mo::bone> pose(r.pose(0), r.pose(0) + r.bones), out(r.bones);
+				pose[item].m[10] = r.step(0)[2] + 0.15f;
+				auto s = std::make_unique<mo::state>();
+				std::memset(s.get(), 0, sizeof(*s));
+				mo::input in;
+				r.fill(0, in);
+				in.sk = &sk, in.b = &b, in.pose = pose.data();
+				left += !mo::adjust(*s, in, mo::options(), out.data()) || std::hypot(out[item].m[0], out[item].m[1], out[item].m[2]) > 0.001f;
+			}
+			check(left == 0, std::string(w.name) + ": an item put under the ground from " + std::to_string(left) + " of its 14 places still drawn");
 			bodies += parked > 0;
 			check(seen == 0 && shrunk == 0, std::string(w.name) + ": " + std::to_string(parked) + " times a bone was put away under the ground, " + std::to_string(seen) + " of them still drawn; " + std::to_string(shrunk) + " others shrunk");
 		}
@@ -1184,7 +1237,7 @@ int main(int argc, char **argv)
 	{
 		const char *name;
 		void (*run)();
-	} sections[] = { { "bodies", test_bodies }, { "feet", test_feet }, { "head", test_head_and_loose }, { "shaking", test_shaking }, { "stops", test_stops }, { "turns", test_turns }, { "taps", test_taps }, { "hillside", test_hillside }, { "parked", test_parked },
+	} sections[] = { { "bodies", test_bodies }, { "feet", test_feet }, { "head", test_head_and_loose }, { "shaking", test_shaking }, { "stops", test_stops }, { "turns", test_turns }, { "taps", test_taps }, { "hillside", test_hillside }, { "parked", test_parked }, { "grip", test_grip },
 		{ "steps", test_steps }, { "robust", test_robust }, { "steep", test_steep }, { "review", test_review }, { "hidden", test_hidden_bones }, { "time", test_time } };
 	for (int i = 1; i < argc; ++i)
 		if (std::none_of(std::begin(sections), std::end(sections), [&](const auto &s) { return std::string(s.name) == argv[i]; }))

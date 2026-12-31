@@ -93,6 +93,12 @@ namespace hifi::motion
 		float was[3], was_yaw;
 	};
 
+	// Attachment slots: the grips of the main hand and the off hand, and what items hang from (kItemFirst..kItemLast)
+	constexpr uint32_t kMainGrip = 0x7F, kOffGrip = 0x7E, kItemFirst = 0x70, kItemLast = 0x7D;
+	// Bone `top` put where `to` is and turned as it is, its own size kept, and all that hangs from it brought along. False:
+	// either is shrunk to nothing, and it's left
+	bool carry(const skeleton &sk, bone *bones, uint32_t top, const bone &to);
+
 	// in.pose corrected into out (in.sk->bones of them; not the same array). False: out is the pose as it was, bit for bit
 	// (nothing to correct, a number that isn't one)
 	bool adjust(state &s, const input &in, const options &o, bone *out);

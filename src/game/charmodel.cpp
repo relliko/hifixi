@@ -620,7 +620,9 @@ namespace hifi::game::charmodel
 				return leave;
 			}
 			// (the character motion: HiFi XI's copy of the first skeleton's bones corrected, the game's own left as they are)
-			const bool moved = r.instances != 0 && motionfeed::apply(actor, r.instance[0].self, r.instance[0].sk2, r.matrix, &f->palette[r.instance[0].first_bone], r.instance[0].bones, f->seq);
+			// (first your weapon, when it's carried drawn: the correction keeps it in the hand)
+			const bool held = r.instances != 0 && motionfeed::hold_weapon(actor, r.instance[0].sk2, &f->palette[r.instance[0].first_bone], r.instance[0].bones);
+			const bool moved = (r.instances != 0 && motionfeed::apply(actor, r.instance[0].self, r.instance[0].sk2, r.matrix, &f->palette[r.instance[0].first_bone], r.instance[0].bones, f->seq)) || held;
 			ch::model_entry &m = f->model[f->models];
 			m.actor = actor;
 			m.model = model;
