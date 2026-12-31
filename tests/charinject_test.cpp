@@ -54,6 +54,7 @@
 #include "../src/chars/charinject.hpp"
 #include "../src/chars/charpack.hpp"
 #include "../src/chars/os2.hpp"
+#include "../src/chars/shine.hpp"
 #include "../src/chars/tex.hpp"
 #include "../src/host/retire.hpp"
 #include "../src/pack/bc2.hpp"
@@ -301,6 +302,33 @@ float4 ps(o i) : SV_Target { return t.Sample(s, i.uv); }
 		fclose(fo);
 	}
 
+	// A mesh chunk's materials made shiny (docs/character-shine.md: dword 10 1, dword 9 the strength) or not (env 0)
+	void set_shine_materials(std::vector<uint8_t> &d, float env, float strength)
+	{
+		auto u16 = [&](size_t o) { return uint32_t(d[o] | d[o + 1] << 8); };
+		size_t o = (u16(6) | u16(8) << 16) * 2;
+		while (o + 4 <= d.size())
+		{
+			const uint32_t op = u16(o), n = u16(o + 2);
+			if (op == 0xFFFF)
+				return;
+			if ((op & 0x8000) != 0)
+			{
+				const uint32_t sub = (op >> 4) & 15;
+				if (sub == 1)
+				{
+					std::memcpy(&d[o + 2 + 36], &strength, 4);
+					std::memcpy(&d[o + 2 + 40], &env, 4);
+				}
+				else if (sub != 0)
+					return;
+				o += sub == 0 ? 18 : 46;
+			}
+			else
+				o += (op == 0x54 ? 2 + 15 * n : op == 0x5453 ? 5 * n + 12 : op == 0x43 ? 2 + 5 * n : n + 6) * 2;
+		}
+	}
+
 	struct loaded
 	{
 		std::vector<uint32_t> meshes;          // cache ids
@@ -309,7 +337,8 @@ float4 ps(o i) : SV_Target { return t.Sample(s, i.uv); }
 	};
 	// Each mesh into the cache with the textures its commands name (the first of that name in its folder, from the
 	// folder's start, as 03AF10 finds it)
-	loaded load_into_cache(const std::vector<dat_chunk> &dat)
+	// (base: another copy of the same DAT beside the first, its keys its own)
+	loaded load_into_cache(const std::vector<dat_chunk> &dat, uint32_t base = 0)
 	{
 		loaded L;
 		std::map<size_t, uint32_t> texture_of_chunk;
@@ -338,7 +367,7 @@ float4 ps(o i) : SV_Target { return t.Sample(s, i.uv); }
 						if (known == texture_of_chunk.end())
 						{
 							ch::cache::key k;
-							k.resource = 0x70000000u + uint32_t(j) * 16;
+							k.resource = 0x70000000u + base + uint32_t(j) * 16;
 							std::vector<uint8_t> bytes = dat[j].data;
 							known = texture_of_chunk.emplace(j, ch::cache::add_texture(k, std::move(bytes))).first;
 							L.textures++;
@@ -350,7 +379,7 @@ float4 ps(o i) : SV_Target { return t.Sample(s, i.uv); }
 				ids.push_back(id);
 			}
 			ch::cache::key k;
-			k.resource = 0x60000000u + uint32_t(i) * 16;
+			k.resource = 0x60000000u + base + uint32_t(i) * 16;
 			std::vector<uint8_t> bytes = dat[i].data;
 			L.meshes.push_back(ch::cache::add_mesh(k, std::move(bytes), 0, std::move(ids)));
 			ch::os2::mesh m;
@@ -2338,6 +2367,262 @@ int main(int argc, char **argv)
 			st::stop();
 			pump(4);
 			pic->Release();
+		}
+
+		// ---- The shine (docs/character-shine.md): one of the Mithra's meshes marked shiny, the rest not, so the pixels
+		// it may change are known: those the picture without that mesh has otherwise
+		{
+			// (its strength from the material's dword 9; none for a group not shiny or matt)
+			auto strength_of = [](float s, float env, bool matt, bool has) {
+				ch::os2::group g;
+				g.has_material = has;
+				g.matt = matt;
+				std::memcpy(&g.material[9], &s, 4);
+				std::memcpy(&g.material[10], &env, 4);
+				return ch::shine::strength(g);
+			};
+			const float in[] = { 64, 20, 5, 128, 200, NAN, -5, 1e30f }, out_[] = { 1, 0.3125f, 0.15f, 1.6f, 1.6f, 1, 1, 1.6f };
+			bool good = strength_of(64, 0, false, true) == 0 && strength_of(64, 1, true, true) == 0 && strength_of(64, 1, false, false) == 0;
+			for (int k = 0; k < 8; ++k)
+				good = good && strength_of(in[k], 1, false, true) == out_[k];
+			check(good, "the shine's strength: dword 9 over 64, held to 0.15..1.6, 1 for a broken one; none for a group not shiny, matt or without a material");
+
+			ID3D12Fence *sf = nullptr;
+			device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&sf));
+			uint64_t sv_ = 0;
+			ID3D12Resource *pic = nullptr;
+			bd.Width = UINT64(W) * 4 * H;
+			device->CreateCommittedResource(&rb, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&pic));
+			uint32_t next = 400;
+			double now = 90.0;
+			bool detail = getenv("CHARS_DETAIL") != nullptr;
+			auto wait_ready = [&](const loaded &l) {
+				for (int i = 0; i < 1200; ++i)
+				{
+					ch::cache::frame_tick(device, now += 0.0001);
+					bool ok = true;
+					for (uint32_t id : l.meshes)
+						ok = ok && ch::cache::mesh_ready(id);
+					if (ok && ch::cache::settle(60000))
+						return true;
+					Sleep(5);
+				}
+				return false;
+			};
+			// (the body: the mesh with the most corners)
+			const std::vector<dat_chunk> plain = read_dat("ROM2\\0\\52.DAT");
+			size_t shiny = 0, most = 0, nth = 0, count_m = 0;
+			for (size_t i = 0; i < plain.size(); ++i)
+				if (plain[i].kind == 0x2A)
+				{
+					if (L.decoded.size() > count_m && dats == nullptr && L.decoded[count_m].corners.size() > most)
+					{
+						most = L.decoded[count_m].corners.size();
+						shiny = i;
+						nth = count_m;
+					}
+					count_m++;
+				}
+			auto with_strength = [&](float strength, uint32_t base) {
+				std::vector<dat_chunk> d = plain;
+				for (size_t i = 0; i < d.size(); ++i)
+					if (d[i].kind == 0x2A)
+						set_shine_materials(d[i].data, i == shiny ? 1.0f : 0.0f, strength);
+				return load_into_cache(d, base);
+			};
+			ch::cache::frame_tick(device, now); // (the clock moved on first: what is added counts as used from here)
+			const loaded S64 = with_strength(64, 0x1000000), S20 = with_strength(20, 0x2000000), S128 = with_strength(128, 0x3000000);
+			const bool up_ = wait_ready(S64) && wait_ready(S20) && wait_ready(S128);
+			enum { kAll = -1, kWithout = -2 };
+			auto draw = [&](const loaded &l, int which, const ch::shine_look &look, bool per_pixel, const float *sun, float fade, const hifi::sun::block *block,
+							bool camera_known = true, bool see_through = false) {
+				const uint32_t s = next++;
+				ch::frame &pf = ch::begin_frame(s);
+				std::memcpy(pf.view_proj, vp.m, 64);
+				if (!camera_known) // (x and y no longer told apart: no one point it looks from; the picture's of no use, its pixels finite)
+					for (int k = 0; k < 4; ++k)
+						pf.view_proj[k * 4 + 3] = k == 3 ? 4.2f : 0.0f;
+				pf.camera = true;
+				pf.model[0] = mm;
+				pf.model[0].first_instance = 0;
+				pf.model[0].actor = 0xAC730000u;
+				if (see_through)
+				{
+					pf.model[0].colour = 0x40808080u;
+					pf.model[0].flags = ch::kNative | ch::kFromFlush;
+				}
+				pf.instance[0] = mi;
+				pf.instance[0].first_bone = 0;
+				pf.instance[0].first_mesh = 0;
+				uint32_t n = 0;
+				for (uint32_t k = 0; k < l.meshes.size(); ++k)
+					if (which == kAll || k != nth)
+						pf.mesh[n++].mesh = l.meshes[k];
+				pf.instance[0].meshes = n;
+				for (uint32_t b = 0; b < mi.bones; ++b)
+					pf.palette[b] = f.palette[mi.first_bone + b];
+				pf.instances = 1;
+				pf.bones = mi.bones;
+				pf.meshes = n;
+				if (see_through)
+					ch::publish_opaque(pf);
+				pf.models = 1;
+				if (!see_through)
+					ch::publish_opaque(pf);
+				ch::publish_see_through(pf);
+				ch::cache::publish_palettes(pf, 0, pf.bones);
+				inj::set_options(per_pixel, detail);
+				inj::set_shine(look);
+				inj::set_sun(sun, fade);
+				if (block != nullptr)
+					hifi::sun::publish(*block);
+				else
+					hifi::sun::publish_none();
+				alloc->Reset();
+				list->Reset(alloc, nullptr);
+				list->SetDescriptorHeaps(1, &srvh);
+				list->ClearRenderTargetView(rtv, kSky, 0, nullptr);
+				list->ClearDepthStencilView(dsv_clear, D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL, 1.0f, 0, 0, nullptr);
+				inj::on_chars_end(list, w, s & 15);
+				if (see_through)
+					inj::on_see_through(list, w, s & 15);
+				barrier(list, A, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
+				D3D12_TEXTURE_COPY_LOCATION to = {}, from = {};
+				to.pResource = pic;
+				to.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+				to.PlacedFootprint.Footprint = { DXGI_FORMAT_R8G8B8A8_TYPELESS, W, H, 1, W * 4 };
+				from.pResource = A;
+				from.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+				list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+				barrier(list, A, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+				list->Close();
+				direct->ExecuteCommandLists(1, lists);
+				direct->Signal(sf, ++sv_);
+				sf->SetEventOnCompletion(sv_, e);
+				WaitForSingleObject(e, 60000);
+				hifi::retire::on_present(direct);
+				uint8_t *img = nullptr;
+				pic->Map(0, nullptr, reinterpret_cast<void **>(&img));
+				std::vector<uint8_t> px_(img, img + size_t(W) * H * 4);
+				pic->Unmap(0, nullptr);
+				inj::set_shine(ch::shine_look());
+				return px_;
+			};
+			ch::shine_look off, on, dark;
+			on.on = dark.on = true;
+			const float sky_[3] = { 0.6f, 0.7f, 0.9f }, side_[3] = { 0.4f, 0.4f, 0.4f };
+			std::memcpy(on.sky, sky_, 12);
+			std::memcpy(on.side, side_, 12);
+			using image = std::vector<uint8_t>;
+			const image base = draw(S64, kAll, off, true, sun_toward, 1, nullptr), without = draw(S64, kWithout, off, true, sun_toward, 1, nullptr);
+			std::vector<uint8_t> in_set(size_t(W) * H);
+			uint32_t set = 0;
+			for (size_t i = 0; i < in_set.size(); ++i)
+				set += in_set[i] = std::memcmp(&base[i * 4], &without[i * 4], 3) != 0;
+			check(up_ && set > 500, "a mesh of the Mithra marked shiny: " + std::to_string(set) + " pixels its own");
+			struct change { uint32_t outside = 0, moved = 0, brightest = 0; double mean = 0.0, by = 0.0; };
+			auto compare = [&](const image &a, const image &b) {
+				change c;
+				for (size_t i = 0; i < in_set.size(); ++i)
+				{
+					const uint8_t *p = &a[i * 4], *q = &b[i * 4];
+					const int d = std::max({ std::abs(p[0] - q[0]), std::abs(p[1] - q[1]), std::abs(p[2] - q[2]) });
+					if (in_set[i] == 0)
+					{
+						c.outside += d != 0;
+						continue;
+					}
+					const double l = 0.2126 * q[0] + 0.7152 * q[1] + 0.0722 * q[2];
+					c.moved += d > 3;
+					c.by += d;
+					c.mean += l;
+					c.brightest = std::max(c.brightest, uint32_t(l));
+				}
+				c.by /= set;
+				c.mean /= set;
+				return c;
+			};
+			char text[320];
+			const image shined = draw(S64, kAll, on, true, sun_toward, 1, nullptr);
+			const change at64 = compare(base, shined), at20 = compare(draw(S20, kAll, off, true, sun_toward, 1, nullptr), draw(S20, kAll, on, true, sun_toward, 1, nullptr)),
+						 at128 = compare(draw(S128, kAll, off, true, sun_toward, 1, nullptr), draw(S128, kAll, on, true, sun_toward, 1, nullptr));
+			std::snprintf(text, sizeof(text), "shine on: %u of its %u pixels change, none of the others (%u); by %.1f at strength 64, %.1f at 20, %.1f at 128", at64.moved, set, at64.outside, at64.by,
+				at20.by, at128.by);
+			check(at64.moved > set * 8 / 10 && at64.outside == 0 && at20.by < at64.by && at128.by > at64.by, text);
+			check(draw(S64, kAll, off, false, sun_toward, 1, nullptr) == draw(S64, kAll, on, false, sun_toward, 1, nullptr), "  per vertex: byte for byte as without it");
+			check(draw(S64, kAll, off, true, sun_toward, 1, nullptr, false) == draw(S64, kAll, on, true, sun_toward, 1, nullptr, false), "  the camera not known: byte for byte as without it");
+			const change no_sun = compare(base, draw(S64, kAll, on, true, sun_toward, 0, nullptr));
+			std::snprintf(text, sizeof(text), "  the sun's glint: the brightest %u with it, %u with the sun faded out", at64.brightest, no_sun.brightest);
+			check(at64.brightest > no_sun.brightest, text);
+			{
+				// (nothing around and no sun: no brighter anywhere than without the shine)
+				const image a = draw(S64, kAll, off, true, sun_toward, 0, nullptr), b = draw(S64, kAll, dark, true, sun_toward, 0, nullptr);
+				uint32_t brighter = 0;
+				for (size_t i = 0; i < in_set.size(); ++i)
+					if (in_set[i] != 0)
+						brighter += b[i * 4] > a[i * 4] + 1 || b[i * 4 + 1] > a[i * 4 + 1] + 1 || b[i * 4 + 2] > a[i * 4 + 2] + 1;
+				check(brighter == 0, "  black all round and no sun: no light from nowhere (" + std::to_string(brighter) + " pixels brighter)");
+			}
+			{
+				const image a = draw(S64, kAll, off, true, nullptr, 1, nullptr), b = draw(S64, kAll, on, true, nullptr, 1, nullptr);
+				const change ca = compare(a, a), cb = compare(a, b);
+				std::snprintf(text, sizeof(text), "  the sun not known (a Mog House, the login screen): brightness %.1f, %.1f without the shine; the others as they were (%u)", cb.mean, ca.mean, cb.outside);
+				check(cb.mean > 0.5 * ca.mean && cb.outside == 0, text);
+			}
+			{
+				// (a zone's lamp 3.5 yalms in front, its cube open, then with everything hidden from it)
+				ID3D12Resource *cubes[2] = {};
+				change lamp[2];
+				for (int k = 0; k < 2; ++k)
+				{
+					D3D12_RESOURCE_DESC cd = bd;
+					cd.Width = UINT64(64) * 64 * 4 * 6;
+					device->CreateCommittedResource(&up, D3D12_HEAP_FLAG_NONE, &cd, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&cubes[k]));
+					float *texels = nullptr;
+					cubes[k]->Map(0, nullptr, reinterpret_cast<void **>(&texels));
+					for (size_t i = 0; i < size_t(64) * 64 * 6; ++i)
+						texels[i] = k == 0 ? 1.0f : 0.0f;
+					cubes[k]->Unmap(0, nullptr);
+					hifi::sun::block b;
+					b.device = device;
+					b.buffer = cubes[k];
+					hifi::sun::gpu_block &g = b.gpu;
+					g.mode[2] = hifi::sun::kHasLamps;
+					g.lamp_head[0] = g.lamp_head[1] = 1.0f;
+					const float at[4] = { centre[0] + 3.5f * way[0] / wl, centre[1], centre[2] + 3.5f * way[2] / wl, 9.0f }, colour[4] = { 1.46f, 1.0f, 0.22f, 2.49f };
+					std::memcpy(g.lamp_pos[0], at, 16);
+					std::memcpy(g.lamp_col[0], colour, 16);
+					g.lamp_where[1] = 64;
+					g.lamp_map[0] = 1.0f;
+					g.lamp_map[1] = 0.95f;
+					g.lamp_map[2] = 1.0f;
+					const image a = draw(S64, kAll, off, true, sun_toward, 0, &b), c = draw(S64, kAll, dark, true, sun_toward, 0, &b);
+					lamp[k] = compare(a, c);
+				}
+				hifi::sun::publish_none();
+				std::snprintf(text, sizeof(text), "  a lamp's glint, black all round: the brightest %u by the open lamp, %u by one hidden", lamp[0].brightest, lamp[1].brightest);
+				check(lamp[0].brightest > lamp[1].brightest + 10, text);
+				for (ID3D12Resource *c : cubes)
+					hifi::retire::later(c);
+			}
+			{
+				const image a = draw(S64, kAll, off, true, sun_toward, 1, nullptr, true, true), b = draw(S64, kAll, on, true, sun_toward, 1, nullptr, true, true);
+				const change c = compare(a, b);
+				std::snprintf(text, sizeof(text), "  see-through (a quarter there): its pixels change by %.1f, %.1f when it's all there; none of the others (%u)", c.by, at64.by, c.outside);
+				check(c.by > 0.5 && c.by < at64.by && c.outside == 0, text);
+			}
+			if (detail)
+			{
+				// (the game's own mask in place of what the detail map guesses: the shiny part the same with the maps off)
+				detail = false;
+				const change c = compare(shined, draw(S64, kAll, on, true, sun_toward, 1, nullptr));
+				detail = true;
+				check(c.moved == 0 && c.by == 0.0 && c.outside != 0, "  the detail maps on or off: the shiny part the same, the rest not (" + std::to_string(c.outside) + " pixels)");
+			}
+			const uint32_t shine_messages = debug_messages(info, first);
+			check(shine_messages == 0 && device->GetDeviceRemovedReason() == S_OK, "  the debug layer: nothing (" + std::to_string(shine_messages) + (shine_messages != 0 ? ": " + first : std::string()) + ")");
+			pic->Release();
+			sf->Release();
 		}
 	}
 	if (argc > 2)

@@ -62,6 +62,7 @@
 
 #include <d3d12.h>
 #include "charframe.hpp"
+#include "shine.hpp"
 #include <cstdint>
 #include <string>
 #include <unordered_map>
@@ -101,6 +102,7 @@ namespace hifi::chars
 		float sun_fade = 1.0f;  // the share of the sun the zone's lit by (zone::horizon_fade): the models' sun light the same
 		uint32_t lamp_count = 0; // the zone's lamps (0: none known; the game's own lamp light then)
 		char_lamp lamps[kFrameLamps] = {};
+		shine_look shine;        // the parts the game marks shiny (shine.hpp), per pixel only
 	};
 
 	struct char_stats

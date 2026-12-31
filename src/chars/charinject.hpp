@@ -11,6 +11,7 @@
 
 #include <d3d12.h>
 #include "../render/grass_render.hpp" // (grass::list_state)
+#include "shine.hpp"
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -40,6 +41,8 @@ namespace hifi::chars::inject
 	// The native zone's lamps of its last pass (8 floats each: chardraw.hpp's char_lamp; nullptr or 0: none known), the
 	// models' lamp light (chardraw.hpp "Lamps")
 	void set_lamps(const float *lamps, uint32_t count);
+	// What the parts the game marks shiny mirror (shine.hpp), each frame; off until it is said, and for per-vertex light
+	void set_shine(const shine_look &look);
 	bool motion(ID3D12Resource *&texture, uint64_t &frames);
 	std::vector<std::string> status();
 

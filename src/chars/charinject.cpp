@@ -44,6 +44,7 @@ namespace hifi::chars::inject
 			bool sun_known = false;
 			float sun[3] = {};
 			float sun_fade = 1.0f;
+			shine_look shine; // (sun_mutex)
 			uint32_t lamp_count = 0; // (and its lamps: set_lamps)
 			char_lamp lamps[kFrameLamps] = {};
 			std::atomic<double> clock { -1.0 }; // (the en-spells' time: below 0, the real one)
@@ -560,6 +561,7 @@ namespace hifi::chars::inject
 			o.sun_known = g.sun_known;
 			std::memcpy(o.sun, g.sun, sizeof(o.sun));
 			o.sun_fade = g.sun_fade;
+			o.shine = g.shine;
 			o.lamp_count = g.lamp_count;
 			std::memcpy(o.lamps, g.lamps, sizeof(char_lamp) * g.lamp_count);
 		}
@@ -621,6 +623,12 @@ namespace hifi::chars::inject
 		g.sun_fade = toward != nullptr && std::isfinite(fade) ? std::clamp(fade, 0.0f, 1.0f) : 1.0f;
 		for (int i = 0; i < 3; ++i)
 			g.sun[i] = toward != nullptr ? toward[i] : 0.0f;
+	}
+
+	void set_shine(const shine_look &look)
+	{
+		std::lock_guard<std::mutex> lock(g.sun_mutex);
+		g.shine = look;
 	}
 
 	void set_lamps(const float *lamps, uint32_t count)
@@ -705,6 +713,7 @@ namespace hifi::chars::inject
 			o.sun_known = g.sun_known;
 			std::memcpy(o.sun, g.sun, sizeof(o.sun));
 			o.sun_fade = g.sun_fade;
+			o.shine = g.shine;
 			o.lamp_count = g.lamp_count;
 			std::memcpy(o.lamps, g.lamps, sizeof(char_lamp) * g.lamp_count);
 		}

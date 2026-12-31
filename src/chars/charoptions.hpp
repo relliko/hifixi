@@ -17,4 +17,7 @@ namespace hifi::chars::options
 	constexpr bool kPerPixelByDefault = true;
 	// (off by default: a guess from the colours alone, 2026-10-30; Alex: "as long as its a toggle its fine")
 	constexpr bool kDetailByDefault = false;
+	// [chars] shine: the parts the game marks shiny mirror what's around them (docs/character-shine.md); per pixel only,
+	// no menu entry (/hifi nativechars shine)
+	constexpr bool kShineByDefault = true;
 }

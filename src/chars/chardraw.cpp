@@ -1,7 +1,8 @@
 /*
  * The native character renderer's drawing (chardraw.hpp). One root signature:
  *   0  CBV b0         the frame's constants (the upload ring's slot for its seq)
- *   1  8 constants b1 the draw: model, light scale, flags, vertex count, bone count, the composite's colour
+ *   1  10 constants b1 the draw: model, light scale, flags, vertex count, bone count, the composite's colour, its
+ *                     corners, whether it has a last frame, how much it shines
  *   2  SRV t3         the instance's palette rows (48 bytes a bone)        3  SRV t4  the frame's models (the ring)
  *   4  table t0-t1    the mesh's vertices (68 bytes) and corners (12)       5  table t2 the group's texture (or T),
  *                                                                           t6 its detail map (the descriptor after it)
@@ -44,6 +45,9 @@ cbuffer frame_constants : register(b0)
 	float4 sun_dir;      // toward the zone's sun (world), w: 1 when it's known (the light split's share: which light is it)
 	float4 camera;       // the camera (world), w: 1 when it's known (the sun's highlight); 2: known, and the light split's
 	                     // marks on (light_split.hpp "Marks": the facing written turned toward the camera)
+	float4 shine;        // (shine.hpp) x: shiny parts mirror; y: the front cube's share; z: the cubes ready; w: the front one
+	float4 shine_sky;    // ... the plain gradient's: from above
+	float4 shine_side;   // ... and from the side
 };
 cbuffer draw_constants : register(b1)
 {
@@ -58,6 +62,7 @@ cbuffer draw_constants : register(b1)
 	uint first_corner;   // the group's first corner (SV_VertexID starts at 0 for each draw, whatever its start)
 	uint corner_count;   // the mesh's corners (every read clamped below it)
 	uint has_last;       // 1: last_palette is this instance's in the last frame (its motion); 0: it moved nowhere of its own
+	float shine_strength; // how much the group mirrors (shine.hpp strength); 0: it doesn't
 };
 struct vertex_t { float3 p0; float w0; float3 p1; float w1; float3 n0; float3 n1; uint bones; uint mirror_bones; uint axes; };
 struct corner_t { uint vertex; float2 uv; };
@@ -296,9 +301,18 @@ v2p vs(uint vid : SV_VertexID)
 
 // shadowed: the sun's and clouds' shadows applied (per pixel, the zone's sun known: sun_shadows.hpp), from the mesh's own
 // facing, two texels more off the body in the casters' map (their own bodies are in it: else acne on low-poly limbs)
+// What a shiny part mirrors in the direction r (world, y down): the plain gradient
+float3 shine_around(float3 r, float rough)
+{
+	const float up = -r.y;
+	return up > 0 ? lerp(shine_side.rgb, shine_sky.rgb, up) : shine_side.rgb * lerp(1.0, 0.5, -up);
+}
+
 float4 shade(v2p i, out float share, out bool shadowed)
 {
 	const model_t m = models[min(model_index, (uint)options.y - 1)];
+	// (docs/character-shine.md: a group the game marks shiny, per pixel, the camera known)
+	const bool shiny = (flags & 1) != 0 && shine_strength > 0 && shine.x > 0 && options.x > 0 && camera.w > 0;
 	// (the texture pack's texture under FSR: sampled as finely as the screen's pixels, not the world's. A root constant,
 	// the same for the whole draw: the game's textures run Sample as before)
 	float4 t;
@@ -306,7 +320,14 @@ float4 shade(v2p i, out float share, out bool shadowed)
 		t = colour_map.SampleBias(clamp_linear, i.uv, options.w);
 	else
 		t = colour_map.Sample(clamp_linear, i.uv);
-	const detail_t dt = detail_at(normalize(i.normal), i.world, i.uv);
+	detail_t dt = detail_at(normalize(i.normal), i.world, i.uv);
+	if (shiny && (flags & 4) == 0)
+	{
+		// (the game's own mask instead of what the detail map guesses)
+		dt.n = normalize(i.normal);
+		dt.metal = 0;
+		dt.cavity = 0;
+	}
 	share = i.share;
 	shadowed = sun_dir.w > 0 && ss_on();
 	const float in_sun = shadowed ? ss_sun_seen(i.world, normalize(i.normal), 2.0) : 1.0;
@@ -338,7 +359,33 @@ float4 shade(v2p i, out float share, out bool shadowed)
 			discard; // (ALPHAFUNC GREATER, ALPHAREF 0x45)
 	}
 	// (the sun's highlight after the texture, the sun's all of it; on metal its own, in its colour, and the sky in it)
-	float3 spec = char_spec(m, dt.n, i.world, t) * in_sun;
+	float3 spec = 0;
+	[branch] if (shiny)
+	{
+		const float3 k = float3(0.2126, 0.7152, 0.0722), v = normalize(camera.xyz - i.world), ng = normalize(i.normal);
+		float3 n = (flags & 4) != 0 ? normalize(lerp(ng, dt.n, 0.25)) : ng; // (the pack's relief bends it a little)
+		n = dot(n, v) < 0 ? -n : n;
+		const float amount = saturate(2 * t.a) * shine_strength, metal = saturate(amount);
+		// (the texel is a painting of metal: its hue kept, its darkness lifted, or dark steel would mirror nothing)
+		const float3 c = saturate(2 * t.rgb);
+		const float l = dot(c, k);
+		const float3 f0 = lerp(0.02, saturate(c / max(max(c.r, max(c.g, c.b)), 0.05)) * lerp(0.55, 1.0, l), metal);
+		const float rough = lerp(0.8, lerp(0.34, 0.17, saturate(l * 1.4)), metal);
+		float3 dir;
+		const float3 sun = sun_light(m, dir);
+		const float3 sun_glint = dot(sun, k) > 0 && dot(dir, dir) > 1e-6 ? shine_glint(n, v, normalize(dir), f0, max(rough, 0.18)) * sun * in_sun : 0;
+		float3 glints = sun_glint;
+		[branch] if (sl_on())
+			glints += sl_glint(i.world, n, ng, v, f0, max(rough, 0.12), true);
+		const float ease = 1.0 / (1 + 0.6 * dot(glints, k)), gain = 1.15 * max(1, amount);
+		const float3 add = gain * (shine_around(reflect(-v, n), rough) * shine_env(f0, rough, saturate(dot(n, v))) + glints * ease);
+		// (the light painted on it gives way to what it mirrors; the two together never past white)
+		const float3 kept = saturate(rgb * lerp(1, 0.5, saturate(1.2 * max(f0.r, max(f0.g, f0.b)))));
+		rgb = 1 - (1 - kept) * (1 - saturate(add));
+		share = saturate((share * dot(kept, k) + gain * ease * dot(sun_glint, k)) / max(dot(rgb, k), 1e-4));
+	}
+	else
+		spec = char_spec(m, dt.n, i.world, t) * in_sun;
 	if (dt.metal > 0 && camera.w > 0)
 	{
 		float3 dir;
@@ -1252,7 +1299,9 @@ float4 pps(p2p i) : SV_Target
 			float options[4];
 			float sun_dir[4];
 			float camera[4];
+			float shine[4], shine_sky[4], shine_side[4];
 		};
+		static_assert(sizeof(gpu_constants) == 192);
 		static_assert(sizeof(gpu_constants) <= kConstantsBytes);
 
 		// The camera (world) a VIEW x PROJECTION (row vectors) looks from: the one point it takes to clip x, y and w 0. False
@@ -1539,7 +1588,7 @@ float4 pps(p2p i) : SV_Target
 		{
 			ID3DBlob *code = nullptr, *errors = nullptr;
 			const bool en = e.out == &_en_svs || e.out == &_en_sps || e.out == &_en_pvs || e.out == &_en_pps;
-			const std::string src = en ? std::string(kEnShader) : std::string(light::kHlsl) + light::kHemiSpecHlsl + sun::hlsl("t7") + kShader;
+			const std::string src = en ? std::string(kEnShader) : std::string(light::kHlsl) + light::kHemiSpecHlsl + sun::hlsl("t7") + shine::kHlsl + kShader;
 			if (FAILED(hifi::shadercache::compile(compile, src.data(), src.size(), en ? "hifixi_enspells" : "hifixi_chars", nullptr, nullptr, e.name, e.target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errors)))
 			{
 				why = std::string("the character shader didn't compile: ") + (errors != nullptr ? static_cast<const char *>(errors->GetBufferPointer()) : "?");
@@ -1562,7 +1611,7 @@ float4 pps(p2p i) : SV_Target
 		p[0].Descriptor.ShaderRegister = 0;
 		p[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
 		p[1].Constants.ShaderRegister = 1;
-		p[1].Constants.Num32BitValues = 9;
+		p[1].Constants.Num32BitValues = 10;
 		p[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
 		p[2].Descriptor.ShaderRegister = 3;
 		p[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
@@ -1789,6 +1838,15 @@ float4 pps(p2p i) : SV_Target
 		// (2: the light split's marks on, light_split.hpp)
 		if (f.camera && camera_of(f.view_proj, c.camera))
 			c.camera[3] = light::marks() ? 2.0f : 1.0f;
+		if (o.shine.on)
+		{
+			c.shine[0] = 1.0f;
+			c.shine[1] = o.shine.fade;
+			c.shine[2] = float(o.shine.ready);
+			c.shine[3] = float(o.shine.front & 1);
+			std::memcpy(c.shine_sky, o.shine.sky, 12);
+			std::memcpy(c.shine_side, o.shine.side, 12);
+		}
 		std::memcpy(_mapped + slot, &c, sizeof(c));
 		gpu_model *gm = reinterpret_cast<gpu_model *>(_mapped + slot + kModelsAt);
 		for (uint32_t i = 0; i < std::min(f.models, kMaxModels); ++i)
@@ -1943,11 +2001,13 @@ float4 pps(p2p i) : SV_Target
 					// scale in the composite's word, 0 in a model's draw till now)
 					const bool relief = pass == 0 && bound_relief > 0.0f;
 					const uint32_t flags = shine | (pass == 0 && bound_pack ? 2u : 0u) | (relief ? 4u : 0u);
-					uint32_t dc[9] = { mi, 0, flags, mv.vertices, ie.bones, 0, gr.first, mv.corners, has_last };
+					uint32_t dc[10] = { mi, 0, flags, mv.vertices, ie.bones, 0, gr.first, mv.corners, has_last, 0 };
+					const float shine_strength = pass == 0 ? shine::strength(gr) : 0.0f;
+					std::memcpy(&dc[9], &shine_strength, 4);
 					std::memcpy(&dc[1], &scale, 4);
 					if (relief)
 						std::memcpy(&dc[5], &bound_relief, 4);
-					list->SetGraphicsRoot32BitConstants(1, 9, dc, 0);
+					list->SetGraphicsRoot32BitConstants(1, 10, dc, 0);
 					list->DrawInstanced(gr.count, 1, 0, 0);
 					st.draws++;
 					st.pack_draws += bound_pack;
