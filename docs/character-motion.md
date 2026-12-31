@@ -135,7 +135,10 @@ The witch hat's bending tip in the demo used joints the game doesn't have, made 
   jumps and there are never more than 24 to work out (25 for a moment when you come into view yourself).
 - **Left to the game**, with a short fade: riding, sitting, lying down, fishing, crafting, cutscenes, and anything not
   on the walkable ground, such as ships, lifts and jumps. The sign of that last one is feet more than 35 cm from the
-  ground found under them.
+  ground found under them, measured to the slope they stand on: a fight's wide stance on a 40 degree hill has a foot nearly
+  40 cm from where level ground would be.
+- **What isn't in use** (a gun in a sword fight) the game puts 10-20 cm under the ground on bones of the torso's own, where a
+  hillside shows it. It's shrunk to nothing while it's there (Alex, 2026-12-31).
 - Loose parts and the head keep working where only the feet have to stop. A rider's body stays the game's too: the mount
   is drawn as the game has it, and a body leaning or turning by itself comes off the saddle.
 - Someone first seen in full run has no known speed until the next frame: nothing leans until then.

@@ -32,6 +32,7 @@ namespace hifi::motion
 		constexpr float kTurnedRest = 20.0f * kDeg, kTurnedMost = 50.0f * kDeg, kTurnedOff = 0.04f;
 		constexpr float kArrived = 0.1f; // (yalms a second toward its place: slower, and a step has come to rest)
 		constexpr float kTap = 0.6f; // (seconds: moved for less it was a step or two, after which the feet close up under the body)
+		constexpr float kPutAway = 0.04f, kPutAwayAll = 0.1f; // (yalms under the ground: what the game has put there begins to shrink, is gone)
 		constexpr float kTurning = 30.0f * kDeg, kTurnOver = 0.1f; // (a second; seconds slower than that: it's over)
 
 		struct v3
@@ -381,14 +382,21 @@ namespace hifi::motion
 					(void)l;
 				}
 				// the floor under each foot first: one without a floor near it leaves both feet to the game
+				// (near: to the slope it stands on. In a fight's wide stance on a steep hill a foot is further than that from
+				// where level ground would be; off the floor, in the air or on a lift, it's the level that counts)
 				if (wanted)
 				{
+					float under = 0, slope[2] = {};
+					v3 m;
+					if (floor_at(in.ground, root, under, m) && std::fabs(under + root.y) < kGroundApart)
+						slope[0] = -m.x / m.y, slope[1] = -m.z / m.y; // (how much further down, y, a yalm along x and z is)
 					for (int i = 0; i < 2; ++i)
 					{
 						float up;
 						v3 n, p = g[i].ankle0;
-						p.y = root.y;
-						if (!floor_at(in.ground, p, up, n) || std::fabs(up + root.y) > kGroundApart * std::max(1.0f, z))
+						const float down = slope[0] * (p.x - root.x) + slope[1] * (p.z - root.z);
+						p.y = root.y + down;
+						if (!floor_at(in.ground, p, up, n) || std::fabs(up + root.y + down) > kGroundApart * std::max(1.0f, z))
 							wanted = false;
 						else
 							g[i].under = up + root.y;
@@ -994,6 +1002,22 @@ namespace hifi::motion
 		w.look();
 		w.loose();
 
+		// What isn't in use, a gun in a sword fight, the game puts away a little under the ground, on bones of the torso's
+		// own: on a hillside it would show, so it's shrunk to nothing there
+		float whole[kMaxBones];
+		bool body[kMaxBones] = {};
+		for (const leg &l : in.b->legs)
+			body[l.hip] = true;
+		body[in.b->chest] = true;
+		for (uint32_t k = 0; k < in.b->chain_count; ++k)
+			body[in.b->chains[k].bone[0]] = true;
+		for (uint32_t i = 0; i < n; ++i)
+		{
+			const uint32_t p = in.sk->parent[i];
+			body[i] = body[i] || i <= kTorso || (p > kTorso && body[p]) || !r.under(i, kTorso);
+			whole[i] = body[i] ? 1.0f : 1.0f - smooth(kPutAway, kPutAwayAll, in.pose[i].m[10] - in.root[1]);
+		}
+
 		const float weight = std::min(1.0f, in.weight);
 		bone made[kMaxBones];
 		float sum = 0;
@@ -1004,7 +1028,7 @@ namespace hifi::motion
 				2 * (q.x * q.y - q.z * q.w), 1 - 2 * (q.x * q.x + q.z * q.z), 2 * (q.y * q.z + q.x * q.w),
 				2 * (q.x * q.z + q.y * q.w), 2 * (q.y * q.z - q.x * q.w), 1 - 2 * (q.x * q.x + q.y * q.y) };
 			for (int k = 0; k < 9; ++k)
-				made[i].m[k] = rows[k] * r.scale[i][k / 3];
+				made[i].m[k] = rows[k] * r.scale[i][k / 3] * whole[i];
 			r.P[i].to(&made[i].m[9]);
 			if (weight < 1.0f)
 				for (int k = 0; k < 12; ++k)
