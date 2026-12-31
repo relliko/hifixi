@@ -5,10 +5,14 @@
 #include "../motion/ground.hpp"
 #include "../motion/skeleton.hpp"
 #include "../motion/solver.hpp"
+#include "../motion/stance.hpp"
+#include "../bake/dat.hpp"
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <future>
 #include <memory>
 #include <new>
 #include <vector>
@@ -28,6 +32,7 @@ namespace hifi::game::motionfeed
 		constexpr float kBlendMove = 60.0f / 16.0f, kBlendSwing = 60.0f / 12.0f, kLetGo = 5.0f; // (a second; the game's blends)
 		constexpr float kFade = 5.0f;        // (how fast a character's correction comes and goes, a second)
 		constexpr double kMostFade = 0.05;   // (seconds of that in one frame, however long it was)
+		constexpr float kStance = 4.0f;      // (how fast yours becomes a fight's and back, a second)
 		constexpr float kSettle = 4.0f;      // (how fast the far limit follows the crowd, a second)
 		constexpr uint32_t kMostKnown = 256; // (characters remembered)
 		constexpr uint32_t kSkeletons = 64;
@@ -100,6 +105,59 @@ namespace hifi::game::motionfeed
 			test::apply_fn instead = nullptr;
 		};
 		state g;
+
+		// Your armed stance: its motions read from the game's files on a thread of their own, how much of it is shown
+		struct stance
+		{
+			uint32_t file = 0;                         // whose set is in (or being read)
+			std::unique_ptr<mo::armed_set> set;        // (null: none, or not yet)
+			std::future<std::unique_ptr<mo::armed_set>> coming;
+			float amount = 0;
+			double at = 0;
+			mo::armed how;
+
+			// Another weapon's: read once this one's has faded out
+			void want(uint32_t id, uint32_t bones)
+			{
+				if (coming.valid())
+				{
+					if (coming.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+						return;
+					set = coming.get();
+				}
+				if (id == file || amount > 0.0f)
+					return;
+				set.reset();
+				file = id;
+				if (id != 0)
+					coming = std::async(std::launch::async, [id, bones] {
+						std::unique_ptr<mo::armed_set> s;
+						try
+						{
+							std::string why;
+							const std::wstring path = bake::dat_path(id, why);
+							std::vector<uint8_t> dat;
+							s = std::make_unique<mo::armed_set>();
+							// (the copy an overlay has of it, as the game reads it)
+							if (path.empty() || !bake::read_file(bake::overlaid(path), dat) || !mo::read_armed(dat, bones, *s))
+								s.reset();
+						}
+						catch (const std::bad_alloc &) // (no memory left: her own stance)
+						{
+							s.reset();
+						}
+						return s;
+					});
+			}
+			void drop()
+			{
+				if (coming.valid())
+					coming.wait(), coming.get();
+				set.reset();
+				file = 0, amount = 0;
+			}
+		};
+		stance g_stance;
 
 		double seconds()
 		{
@@ -178,8 +236,9 @@ namespace hifi::game::motionfeed
 		struct wielded
 		{
 			uint32_t family, linked;
-			uint16_t by_hand;
-			int8_t main, off;
+			uint16_t out, by_hand; // (out: the game has it drawn, +0x83C)
+			int8_t main, off, type; // (type: the main one's, which its motions go by; below 0: none)
+			uint8_t two;            // (a weapon in each hand)
 		};
 		bool read_wielded(uintptr_t actor, wielded &w)
 		{
@@ -187,9 +246,58 @@ namespace hifi::game::motionfeed
 			{
 				w.family = at<uint32_t>(actor + 0x7D8);
 				w.linked = at<uint32_t>(actor + 0x768);
+				w.out = at<uint16_t>(actor + 0x83C);
 				w.by_hand = at<uint16_t>(actor + 0x83E);
+				w.type = at<int8_t>(actor + 0x87B);
+				w.two = at<uint8_t>(actor + 0x8B5);
 				w.main = at<int8_t>(actor + 0x87E);
 				w.off = at<int8_t>(actor + 0x888);
+				return true;
+			}
+			__except (EXCEPTION_EXECUTE_HANDLER)
+			{
+				return false;
+			}
+		}
+		// What layer 0 is playing (the queue at the player's start: each motion laid over the ones before it by its weight,
+		// 01B230), its frames, and the matrix the body is posed with
+		struct motions
+		{
+			bool plain = false;                 // the newest is a standing or a going one
+			bool standing = false, moving = false;
+			float weight = 0;                   // how much of it is going
+			float stand_phase = 0, going_phase = 0;
+			mo::gait how = mo::gait::run;
+		};
+		bool gait_of(uint32_t n, mo::gait &how)
+		{
+			n &= 0xFFFFFF;
+			how = n == name("wlk") ? mo::gait::walk : n == name("mvl") ? mo::gait::left : n == name("mvr") ? mo::gait::right : n == name("mvb") ? mo::gait::back : mo::gait::run;
+			return moves(n);
+		}
+		bool read_motions(uintptr_t node, uintptr_t matrix, motions &m, float *root)
+		{
+			__try
+			{
+				std::memcpy(root, reinterpret_cast<const void *>(matrix), 64);
+				uintptr_t e = at<uint32_t>(node + 0x24 + 4);
+				bool first = true;
+				for (int n = 0; e != 0 && n < 16; ++n, e = at<uint32_t>(e + 4))
+				{
+					const uintptr_t handle = at<uint32_t>(e + 0x34), resource = handle != 0 ? at<uint32_t>(handle) : 0;
+					const uint32_t is = resource != 0 ? at<uint32_t>(resource + 0x20) : 0;
+					const float weight = first ? 1.0f : at<float>(e + 0x10), frame = at<float>(e + 0x24);
+					first = false;
+					mo::gait how;
+					const bool goes = gait_of(is, how);
+					m.plain = goes || stands(is);
+					if (goes)
+						m.moving = true, m.how = how, m.going_phase = frame;
+					else if (m.plain)
+						m.standing = true, m.stand_phase = frame;
+					if (weight >= 0.0f && weight <= 1.0f)
+						m.weight += ((goes ? 1.0f : 0.0f) - m.weight) * weight;
+				}
 				return true;
 			}
 			__except (EXCEPTION_EXECUTE_HANDLER)
@@ -577,12 +685,13 @@ namespace hifi::game::motionfeed
 	void set_weapon(bool out) { g.weapon = out; }
 	bool weapon() { return g.weapon; }
 
-	bool hold_weapon(uintptr_t actor, uintptr_t sk2, chars::bone *bones, uint32_t count)
+	bool hold_weapon(uintptr_t actor, uintptr_t node, uintptr_t sk2, uintptr_t matrix, chars::bone *bones, uint32_t count)
 	{
-		if (!g.weapon || actor == 0 || actor != g.player || count < 64 || count > mo::kMaxBones)
+		stance &s = g_stance;
+		if ((!g.weapon && s.amount <= 0.0f) || actor == 0 || actor != g.player || count < 64 || count > mo::kMaxBones)
 			return false;
 		wielded w;
-		if (!read_wielded(actor, w) || w.linked != 0 || w.by_hand != 0 || !(moves(w.family) || stands(w.family) || draws(w.family)))
+		if (!read_wielded(actor, w))
 			return false;
 		// (read each frame, 8 KB of yours alone: another body may have come to the same place)
 		static uint8_t data[1u << 14];
@@ -593,7 +702,39 @@ namespace hifi::game::motionfeed
 		static mo::skeleton sk;
 		if (size <= 16 || size - 16 > sizeof(data) || !read(sk2 + 0x30, data, size - 16) || !mo::read_skeleton(data, size - 16, sk) || sk.bones != count)
 			return false;
+		const bool carried = g.weapon && w.linked == 0 && w.by_hand == 0 && (moves(w.family) || stands(w.family) || draws(w.family));
+
+		// The fight's stance over the unarmed one, a quarter second to it and from it. In a fight (the game has the weapon out:
+		// +0x83C), in an emote or anything else that isn't standing or going, the pose is the game's
+		mo::body b;
+		const uint32_t file = g.weapon && mo::find_body(sk, b) ? mo::armed_file(b, w.type, w.two != 0) : 0;
+		s.want(file, count);
+		motions m;
+		float root[16];
+		const bool known = read_motions(node, matrix, m, root);
+		const bool over = carried && known && w.out == 0 && m.plain && s.file == file && s.set != nullptr;
+		const double now = seconds();
+		const float step = float(std::clamp(now - s.at, 0.0, kMostFade));
+		s.at = now;
+		s.amount = ease(s.amount, over ? 1.0f : 0.0f, step * kStance);
+		if (known)
+		{
+			// (one that has just ended goes on where it was while it fades)
+			if (m.standing)
+				s.how.stand_phase = m.stand_phase;
+			if (m.moving)
+				s.how.going_phase = m.going_phase, s.how.how = m.how;
+			s.how.moving = m.weight;
+		}
 		bool did = false;
+		if (s.amount > 0.0f && s.set != nullptr && known)
+		{
+			s.how.amount = s.amount * s.amount * (3.0f - 2.0f * s.amount);
+			mo::arm(sk, *s.set, s.how, root, bones);
+			did = true;
+		}
+		if (!carried)
+			return did;
 		const struct
 		{
 			int8_t item;
@@ -678,6 +819,8 @@ namespace hifi::game::motionfeed
 	void stop()
 	{
 		set_on(false);
+		g.weapon = false;
+		g_stance.drop(); // (its thread ended)
 		g.player = 0;
 		g.zone = 0;
 	}
@@ -688,5 +831,11 @@ namespace hifi::game::motionfeed
 		void set_clock(double (*s)()) { g.clock = s; }
 		void set_ground(const motion::surface *s) { g.made = s; }
 		void set_apply(apply_fn f) { g.instead = f; }
+		void settle_stance()
+		{
+			if (g_stance.coming.valid())
+				g_stance.coming.wait();
+		}
+		float stance() { return g_stance.amount; }
 	}
 }

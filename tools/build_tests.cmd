@@ -23,7 +23,7 @@ set "PACK_CHARS=src\pack\stream.cpp src\pack\pack.cpp src\pack\validate.cpp src\
 set "CHARS=src\game\charslot.cpp src\chars\marks.cpp src\game\charmodel.cpp src\chars\charframe.cpp src\chars\cache.cpp src\chars\os2.cpp src\chars\tex.cpp"
 
 rem (the character motion solver, no game or graphics code: docs\character-motion.md)
-set "MOTION=src\motion\skeleton.cpp src\motion\bodies.cpp src\motion\solver.cpp"
+set "MOTION=src\motion\skeleton.cpp src\motion\bodies.cpp src\motion\solver.cpp src\motion\stance.cpp"
 rem (the zone's ground, from the game's files)
 set "GROUND=src\motion\ground.cpp src\bake\collision.cpp src\bake\dat.cpp src\bake\dat_core.cpp src\game\game.cpp"
 
@@ -92,7 +92,7 @@ if /i "%~1"=="surroundings" (
 )
 if /i "%~1"=="motion" (
   cl /nologo /MP /std:c++20 /O2 /MT /EHsc /W4 /permissive- /utf-8 /DWIN32_LEAN_AND_MEAN /DNOMINMAX /DNDEBUG ^
-    tests\motion_test.cpp %MOTION% /Fo"build\test\motion\\" /Fe"build\motion_test.exe" /link /NOLOGO || exit /b 1
+    tests\motion_test.cpp %MOTION% src\bake\dat_core.cpp /Fo"build\test\motion\\" /Fe"build\motion_test.exe" /link /NOLOGO || exit /b 1
   echo Built build\motion_test.exe
 )
 if /i "%~1"=="ground" (

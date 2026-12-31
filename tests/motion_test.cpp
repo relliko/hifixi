@@ -7,6 +7,8 @@
  */
 
 #include "motion_scenes.hpp"
+#include "../src/bake/dat.hpp"
+#include "../src/motion/stance.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -943,6 +945,149 @@ namespace
 		}
 	}
 
+	// The armed stance and run against the game's motions as research\ffxi-re's chars.py poses them (stance_oracle.py)
+	void test_stance()
+	{
+		for (const want_body &w : kBodies)
+		{
+			mo::skeleton sk;
+			mo::body b;
+			const std::vector<uint8_t> f = file(kRecordings + "stance_" + w.name + ".bin");
+			if (!load_body(w.name, sk, b) || f.size() < 8)
+			{
+				std::printf("ok    skipped: no stance_%s.bin (tests\\stance_oracle.py)\n", w.name);
+				continue;
+			}
+			uint32_t head[2];
+			std::memcpy(head, f.data(), 8);
+			const size_t pose = size_t(head[0]) * sizeof(mo::bone), each = 12 + 2 * pose;
+			check(head[0] == sk.bones && f.size() == 8 + each * head[1], std::string(w.name) + ": " + std::to_string(head[1]) + " poses to match");
+			const auto size_of = [](const mo::bone &m) { return std::hypot(m.m[0], m.m[1], m.m[2]); };
+			double off = 0, turn = 0, moved = 0, half = 0, none = 0, sizes = 0;
+			int sets = 0, wrong = 0;
+			uint32_t loaded = 0;
+			mo::armed_set set;
+			std::vector<bool> limb(sk.bones);
+			for (const int end : { int(sk.slot[0x7F]), int(sk.slot[0x7E]), int(b.head), int(b.legs[0].toe), int(b.legs[1].toe) })
+				for (int i = end; i > 1; i = sk.parent[i])
+					limb[i] = true;
+			for (uint32_t k = 0; k < head[1]; ++k)
+			{
+				const uint8_t *p = f.data() + 8 + each * k;
+				uint32_t id, moving;
+				float phase;
+				std::memcpy(&id, p, 4), std::memcpy(&moving, p + 4, 4), std::memcpy(&phase, p + 8, 4);
+				std::vector<mo::bone> from(sk.bones), want(sk.bones);
+				std::memcpy(from.data(), p + 12, pose), std::memcpy(want.data(), p + 12 + pose, pose);
+				if (id != loaded)
+				{
+					std::string why;
+					std::vector<uint8_t> dat;
+					set = mo::armed_set();
+					sets += hifi::bake::read_file(hifi::bake::dat_path(id, why), dat) && mo::read_armed(dat, sk.bones, set);
+					loaded = id;
+				}
+				// (the actor somewhere, turned; its bones with it)
+				const float root[16] = { std::cos(0.7f), 0, -std::sin(0.7f), 0, 0, 1, 0, 0, std::sin(0.7f), 0, std::cos(0.7f), 0, 120, -8, -340, 1 };
+				const auto placed = [&](std::vector<mo::bone> v) {
+					for (mo::bone &m : v)
+						for (int r = 0; r < 4; ++r)
+						{
+							const float x = m.m[r * 3], y = m.m[r * 3 + 1], z = m.m[r * 3 + 2];
+							for (int c = 0; c < 3; ++c)
+								m.m[r * 3 + c] = x * root[c] + y * root[4 + c] + z * root[8 + c] + (r == 3 ? root[12 + c] : 0.0f);
+						}
+					return v;
+				};
+				const std::vector<mo::bone> game = placed(from), goal = placed(want);
+				mo::armed how;
+				how.amount = 1, how.moving = moving ? 1.0f : 0.0f, how.how = moving == 2 ? mo::gait::walk : mo::gait::run;
+				how.stand_phase = how.going_phase = phase;
+				std::vector<mo::bone> out = game;
+				mo::arm(sk, set, how, root, out.data());
+				for (uint32_t i = 0; i < sk.bones; ++i)
+					if (std::fabs(want[i].m[9]) + std::fabs(want[i].m[10]) + std::fabs(want[i].m[11]) < 50) // (some are parked 100,000 yalms off)
+						off = std::max<double>(off, apart(out[i], goal[i])), turn = std::max<double>(turn, size_of(goal[i]) > 1e-4f ? angle(out[i], goal[i]) : 0.0f), sizes = std::max<double>(sizes, std::fabs(size_of(out[i]) - size_of(goal[i]))), moved = std::max<double>(moved, apart(game[i], goal[i]));
+				// none of it: untouched, bit for bit; half of it: a body still, between the two
+				how.amount = 0;
+				out = game;
+				mo::arm(sk, set, how, root, out.data());
+				none += std::memcmp(out.data(), game.data(), pose) != 0;
+				how.amount = 0.5f;
+				mo::arm(sk, set, how, root, out.data());
+				for (uint32_t i = 2; i < sk.bones; ++i)
+				{
+					const uint32_t p_ = sk.parent[i];
+					if (!limb[i])
+						continue; // (what's carried goes from the hip to the hand)
+					const double was = apart(game[i], game[p_]), to = apart(goal[i], goal[p_]), now = apart(out[i], out[p_]);
+					if (was < 50 && to < 50)
+						half = std::max(half, std::max(std::min(was, to) - now, now - std::max(was, to)));
+				}
+				const float hand = apart(out[sk.slot[0x7F]], game[sk.slot[0x7F]]) + apart(out[sk.slot[0x7F]], goal[sk.slot[0x7F]]);
+				wrong += hand > 3 * apart(game[sk.slot[0x7F]], goal[sk.slot[0x7F]]) + 0.05f;
+			}
+			check(sets == 3 && off < 0.001 && sizes < 0.001 && turn < 0.2 && moved > 0.1, "  standing, walking, running with a sword, a big one and two: " + num(off * 1000, 2) + " mm and " + num(turn, 2) + " degrees from the game's at most (" + num(moved * 100, 0) + " cm from unarmed)");
+			check(none == 0 && half < 0.02 && wrong == 0, "  none of it: untouched; half of it: every bone its length (" + num(half * 1000, 1) + " mm)");
+			check(mo::armed_file(b, -1, false) == 0 && mo::armed_file(b, 14, false) == 0 && mo::armed_file(b, 99, true) == 0, "  no weapon, a type the game hasn't: no set");
+			uint32_t first = 0;
+			std::memcpy(&first, f.data() + 8, 4);
+			uint32_t two = 0;
+			std::memcpy(&two, f.data() + 8 + each * 18, 4);
+			check(mo::armed_file(b, 1, false) == first && mo::armed_file(b, 0, true) == two, "  its files: " + std::to_string(first) + ", " + std::to_string(two));
+		}
+		// bytes that aren't a motion
+		mo::clip c;
+		mo::armed_set s;
+		std::vector<uint8_t> junk(4096, 0xFF);
+		check(!mo::read_clip(junk.data(), junk.size(), 108, c) && !mo::read_clip(junk.data(), 5, 108, c) && !mo::read_clip(nullptr, 0, 108, c) && !mo::read_armed(junk, 108, s) && !mo::read_armed({}, 108, s), "no motion in it: none read");
+	}
+
+	// The pose itself taking another stance (the armed one, or a fight's): the feet step into it, one at a time, and don't
+	// stay where the last one had them
+	void test_new_stance()
+	{
+		for (const want_body &w : kBodies)
+		{
+			mo::skeleton sk;
+			mo::body b;
+			const std::vector<uint8_t> f = file(kRecordings + "stance_" + w.name + ".bin");
+			if (!load_body(w.name, sk, b) || f.size() < 8)
+				continue;
+			const size_t pose = size_t(sk.bones) * sizeof(mo::bone);
+			std::vector<mo::bone> from(sk.bones), to(sk.bones), now(sk.bones), out(sk.bones);
+			std::memcpy(from.data(), f.data() + 20, pose), std::memcpy(to.data(), f.data() + 20 + pose, pose);
+			struct flat : mo::surface
+			{
+				bool at(const float *, float &y, float n[3]) const override { y = 0, n[0] = n[2] = 0, n[1] = -1; return true; }
+			} ground;
+			auto s = std::make_unique<mo::state>();
+			std::memset(s.get(), 0, sizeof(*s));
+			int together = 0, begun[2] = {};
+			bool stepping[2] = {};
+			double went = 0;
+			for (int k = 0; k < 2; ++k)
+				went = std::max<double>(went, std::hypot(from[b.legs[k].ankle].m[9] - to[b.legs[k].ankle].m[9], from[b.legs[k].ankle].m[11] - to[b.legs[k].ankle].m[11]));
+			for (int i = 0; i < 180; ++i)
+			{
+				const float t = std::clamp((i - 60) / 15.0f, 0.0f, 1.0f);
+				for (uint32_t k = 0; k < sk.bones; ++k)
+					for (int c = 0; c < 12; ++c)
+						now[k].m[c] = from[k].m[c] + (to[k].m[c] - from[k].m[c]) * t;
+				mo::input in;
+				in.sk = &sk, in.b = &b, in.pose = now.data(), in.ground = &ground, in.walks = 0, in.dt = i ? 1.0 / 60 : 0.0;
+				mo::adjust(*s, in, mo::options(), out.data());
+				for (int k = 0; k < 2; ++k)
+					begun[k] += s->foot[k].step > 0 && !stepping[k], stepping[k] = s->foot[k].step > 0;
+				together += stepping[0] && stepping[1];
+			}
+			double off = 0;
+			for (const mo::leg &l : b.legs)
+				off = std::max<double>(off, std::hypot(out[l.ankle].m[9] - to[l.ankle].m[9], out[l.ankle].m[11] - to[l.ankle].m[11]));
+			check(off < 0.055 && together == 0 && begun[0] <= 2 && begun[1] <= 2, std::string(w.name) + " taking its fighting stance, a foot " + num(went * 100, 0) + " cm: " + num(off * 100, 1) + " cm from it at rest, steps " + std::to_string(begun[0]) + " and " + std::to_string(begun[1]) + ", both in the air " + std::to_string(together));
+		}
+	}
+
 	// A weapon in the hand stays in it. The game hangs it from the torso and puts it on the hand's place (slots 0x70-0x7D
 	// on 0x7F and 0x7E): corrected each by its own way, they came up to 10 cm apart
 	void test_grip()
@@ -1237,7 +1382,7 @@ int main(int argc, char **argv)
 	{
 		const char *name;
 		void (*run)();
-	} sections[] = { { "bodies", test_bodies }, { "feet", test_feet }, { "head", test_head_and_loose }, { "shaking", test_shaking }, { "stops", test_stops }, { "turns", test_turns }, { "taps", test_taps }, { "hillside", test_hillside }, { "parked", test_parked }, { "grip", test_grip },
+	} sections[] = { { "bodies", test_bodies }, { "feet", test_feet }, { "head", test_head_and_loose }, { "shaking", test_shaking }, { "stops", test_stops }, { "turns", test_turns }, { "taps", test_taps }, { "hillside", test_hillside }, { "parked", test_parked }, { "grip", test_grip }, { "stance", test_stance }, { "newstance", test_new_stance },
 		{ "steps", test_steps }, { "robust", test_robust }, { "steep", test_steep }, { "review", test_review }, { "hidden", test_hidden_bones }, { "time", test_time } };
 	for (int i = 1; i < argc; ++i)
 		if (std::none_of(std::begin(sections), std::end(sections), [&](const auto &s) { return std::string(s.name) == argv[i]; }))

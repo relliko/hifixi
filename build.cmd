@@ -53,7 +53,7 @@ set "ZONE=src\zone\zone_gpu.cpp src\zone\native.cpp src\zone\frame.cpp src\zone\
 rem The native character renderer (src\chars, src\game\charslot): the plugin alone
 set "CHARS=src\game\charslot.cpp src\chars\marks.cpp src\game\charmodel.cpp src\chars\charframe.cpp src\chars\cache.cpp src\chars\os2.cpp src\chars\tex.cpp"
 rem (the character motion: docs\character-motion.md; MOTION_BAKE: what its ground needs of BAKE, for the tests without it)
-set "MOTION=src\game\motionfeed.cpp src\motion\skeleton.cpp src\motion\bodies.cpp src\motion\solver.cpp src\motion\ground.cpp"
+set "MOTION=src\game\motionfeed.cpp src\motion\skeleton.cpp src\motion\bodies.cpp src\motion\solver.cpp src\motion\stance.cpp src\motion\ground.cpp"
 set "MOTION_BAKE=src\bake\collision.cpp src\bake\dat.cpp src\bake\dat_core.cpp"
 set "CHARS=%CHARS% %MOTION%"
 rem (its drawing on dgVoodoo's lists, with the engine's list_state: the plugin and the tests that draw)

@@ -30,6 +30,7 @@ namespace hifi::motion
 		// Standing, a foot steps round after the body once the turn is over and it was put down more than kTurnedRest ago,
 		// in a long turn every kTurnedMost; one that's hardly out of its place doesn't
 		constexpr float kTurnedRest = 20.0f * kDeg, kTurnedMost = 50.0f * kDeg, kTurnedOff = 0.04f;
+		constexpr float kNewStance = 0.1f; // (yalms the pose moves a foot by before it steps after it, while the pose is still changing)
 		constexpr float kArrived = 0.1f; // (yalms a second toward its place: slower, and a step has come to rest)
 		constexpr float kTap = 0.6f; // (seconds: moved for less it was a step or two, after which the feet close up under the body)
 		constexpr float kPutAway = 0.04f, kPutAwayAll = 0.1f; // (yalms under the ground: what the game has put there begins to shrink, is gone)
@@ -457,6 +458,17 @@ namespace hifi::motion
 					s.settled = standing && std::fabs(wrap(in.yaw - s.faced)) < kTurning * dt ? s.settled + dt : 0.0f;
 					s.faced = in.yaw;
 				}
+				{
+					// (whether the pose's own feet are still)
+					float shift = 0.0f;
+					for (int i = 0; i < 2; ++i)
+					{
+						const v3 h = turned(g[i].ankle0 - root, axis(kY, -s.yaw));
+						shift = std::max(shift, std::hypot(h.x - s.foot[i].home[0], h.z - s.foot[i].home[2]));
+					}
+					if (dt > 1e-6f)
+						s.posed = shift < kArrived * z * dt;
+				}
 				if ((standing || (stopping && s.tap)) && s.foot[0].planted && s.foot[1].planted && s.foot[0].step <= 0.0f && s.foot[1].step <= 0.0f)
 				{
 					state::planted_foot *next = nullptr;
@@ -464,7 +476,10 @@ namespace hifi::motion
 					for (state::planted_foot &f : s.foot)
 					{
 						const float out = std::hypot(f.off[0], f.off[2]), round = std::fabs(wrap(in.yaw - f.yaw));
-						const bool steps = out > kHoldLoose * std::max(z, 0.6f) || (out > kTurnedOff * z && (s.tap || round > (s.settled >= kTurnOver ? kTurnedRest : kTurnedMost)));
+						// (the pose itself has taken another stance, a fight's say: into it, once it's nearly there)
+						const float other = std::hypot(f.home[0] - f.put[0], f.home[2] - f.put[2]);
+						const bool taken = f.has_home && other > (s.posed ? kTurnedOff : kNewStance) * z;
+						const bool steps = out > kHoldLoose * std::max(z, 0.6f) || (out > kTurnedOff * z && (s.tap || taken || round > (s.settled >= kTurnOver ? kTurnedRest : kTurnedMost)));
 						// (one still gliding in from its last step has yet to arrive)
 						if (steps && out > most && f.off[0] * f.off_v[0] + f.off[2] * f.off_v[2] > -kArrived * z * out)
 							next = &f, most = out;
@@ -553,7 +568,7 @@ namespace hifi::motion
 					}
 					give.to(f.give);
 					if (!planted || !f.planted || f.step > 0.0f)
-						f.yaw = in.yaw;
+						f.yaw = in.yaw, std::memcpy(f.put, f.home, sizeof(f.put));
 					f.planted = planted;
 					w.at.x += off.x;
 					w.at.z += off.z;

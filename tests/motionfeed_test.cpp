@@ -952,12 +952,12 @@ namespace
 		const uint32_t hand = uint32_t(mithra.sk.slot[0x7F]), other = uint32_t(mithra.sk.slot[0x7E]);
 		const uint32_t blade = uint32_t(mithra.sk.slot[0x71]), shield = uint32_t(mithra.sk.slot[0x79]);
 		actor a, o;
-		const auto wield = [](actor &x) { x.a[0x87E] = 0x71, x.a[0x888] = 0x79; };
+		const auto wield = [](actor &x) { x.a[0x87E] = 0x71, x.a[0x888] = 0x79, x.a[0x87B] = 0xFF; }; // (a weapon of no type: no stance)
 		wield(a), wield(o);
 		const uintptr_t me = uintptr_t(a.a.data());
 		const auto hold = [&](actor &x) {
 			x.out = x.pose;
-			return mf::hold_weapon(uintptr_t(x.a.data()), mithra.at(), x.out.data(), uint32_t(x.out.size()));
+			return mf::hold_weapon(uintptr_t(x.a.data()), uintptr_t(x.node.data()), mithra.at(), uintptr_t(x.matrix), x.out.data(), uint32_t(x.out.size()));
 		};
 		const auto in_hand = [&](const std::vector<mo::bone> &p, uint32_t b, uint32_t h) { return apart(p[b], p[h]) < 0.001f && angle(p[b], p[h]) < 0.2f; };
 		afresh(&hill);
@@ -1018,7 +1018,7 @@ namespace
 		o.at(standing, 0);
 		check(!hold(o) && o.same(), "  someone else's: theirs");
 		a.out = a.pose;
-		check(!mf::hold_weapon(me, nowhere(), a.out.data(), uint32_t(a.out.size())) && a.same(), "  a skeleton that can't be read: as it was");
+		check(!mf::hold_weapon(me, uintptr_t(a.node.data()), nowhere(), uintptr_t(a.matrix), a.out.data(), uint32_t(a.out.size())) && a.same(), "  a skeleton that can't be read: as it was");
 		// with the motion's corrections, and without
 		frame();
 		a.at(standing, 0);
@@ -1031,6 +1031,117 @@ namespace
 		check(hold(a) && in_hand(a.out, blade, hand), "  with the character motion off too");
 		mf::set_weapon(false);
 		(void)game;
+	}
+
+	// Carried drawn, she stands and walks as in a fight: the poses against the game's motions (build\motion\stance_mithra.bin,
+	// tests\stance_oracle.py)
+	void test_armed()
+	{
+		const std::vector<uint8_t> f = file(kRecordings + "stance_mithra.bin");
+		if (f.size() < 8)
+		{
+			std::printf("ok    skipped: no stance_mithra.bin\n");
+			return;
+		}
+		const size_t pose = size_t(mithra.bones) * sizeof(mo::bone), each = 12 + 2 * pose;
+		const uint32_t hand = uint32_t(mithra.sk.slot[0x7F]), blade = uint32_t(mithra.sk.slot[0x71]);
+		std::vector<mo::bone> want(mithra.bones);
+		actor a;
+		const uintptr_t me = uintptr_t(a.a.data());
+		a.a[0x87E] = 0x71, a.a[0x888] = 0xFF, a.a[0x87B] = 1;
+		// case (nine a weapon): 0-2 standing, 3-5 running, 6-8 walking; its phase in the queue's element
+		const auto poses = [&](int k) {
+			const uint8_t *p = f.data() + 8 + each * size_t(k);
+			float phase;
+			std::memcpy(&phase, p + 8, 4);
+			a.pose.resize(mithra.bones);
+			std::memcpy(a.pose.data(), p + 12, pose), std::memcpy(want.data(), p + 12 + pose, pose);
+			const float one[16] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
+			std::memcpy(a.matrix, one, 64);
+			a.family(k % 9 < 3 ? "idl?" : k % 9 < 6 ? "run?" : "wlk?");
+			a.motions(k % 9 < 3 ? "idl0" : k % 9 < 6 ? "run0" : "wlk0", "idl1");
+			put(a.old0.element, 0x10, 1.0f), put(a.whole.element, 0x10, 1.0f), put(a.whole.element, 0x24, phase);
+		};
+		const auto draw = [&] {
+			a.out = a.pose;
+			return mf::hold_weapon(me, uintptr_t(a.node.data()), mithra.at(), uintptr_t(a.matrix), a.out.data(), uint32_t(a.out.size()));
+		};
+		const auto off = [&](const std::vector<mo::bone> &to) { // (what's carried goes to the hand: not its own bones)
+			double most = 0;
+			for (uint32_t k = 0; k < mithra.bones; ++k)
+			{
+				bool item = false;
+				for (uint32_t p = k; p > 2; p = mithra.sk.parent[p])
+					item = item || std::find(mithra.sk.slot + 0x70, mithra.sk.slot + 0x7E, int16_t(p)) != mithra.sk.slot + 0x7E;
+				if (!item && std::fabs(to[k].m[9]) + std::fabs(to[k].m[10]) + std::fabs(to[k].m[11]) < 50)
+					most = std::max<double>(most, apart(a.out[k], to[k]));
+			}
+			return most;
+		};
+		const auto run = [&](double seconds) { for (int i = 0; i < int(seconds * 60 + 0.5); ++i) frame(), draw(); };
+		afresh(nullptr);
+		mf::set_player(me);
+		mf::set_weapon(true);
+		poses(1);
+		frame(), draw();
+		mf::test::settle_stance();
+		const std::vector<uint8_t> memory = a.a, node = a.node;
+		run(0.1);
+		const float part = mf::test::stance();
+		const double soon = off(want), unarmed = off(a.pose);
+		run(0.5);
+		check(part > 0.1f && part < 0.9f && soon > 0.01 && unarmed > 0.01 && off(want) < 0.001 && mf::test::stance() == 1.0f, "drawn: over a quarter second (" + num(part, 2) + " at a tenth) to the fight's stance, " + num(off(want) * 1000, 2) + " mm from it");
+		check(apart(a.out[blade], a.out[hand]) < 0.001f && a.a == memory && a.node == node, "  the weapon in the hand; not a byte of the game's changed");
+		double most = 0;
+		for (int k = 0; k < 9; ++k)
+			poses(k), run(0.05), most = std::max(most, off(want));
+		check(most < 0.001, "  standing, running, walking, wherever in the motion: " + num(most * 1000, 2) + " mm from the armed ones");
+		// a run coming in over the stance, by the game's own weight
+		poses(4);
+		std::memcpy(a.old0.resource + 0x20, "idl0", 4);
+		put(a.old0.element, 0x24, 3.25f), put(a.whole.element, 0x10, 0.5f);
+		run(0.05);
+		const std::vector<mo::bone> half = a.out;
+		poses(4), run(0.05);
+		const std::vector<mo::bone> whole = a.out;
+		check(apart(half[hand], whole[hand]) > 0.02, "  halfway from standing to a run: between the two (" + num(apart(half[hand], whole[hand]) * 100, 0) + " cm of the hand)");
+		// the game's own fight, an emote, sitting: hers to the game again
+		const auto given_back = [&](const char *what) {
+			run(0.5);
+			check(mf::test::stance() == 0.0f && off(a.pose) < 0.001, std::string("  ") + what + ": the game's pose");
+			poses(1);
+			put(a.a.data(), 0x83C, uint16_t(0));
+			run(0.5);
+		};
+		poses(1), put(a.a.data(), 0x83C, uint16_t(0x0101)), given_back("in a fight");
+		check(off(want) < 0.001, "    and the stance again after it");
+		poses(1), a.motions("bow0", "bow1"), given_back("an emote");
+		poses(1), a.family("si1 "), a.motions("si10", "si11"), given_back("sitting");
+		// another weapon: its own stance, read when the last one's has faded out
+		const auto changed = [&] { run(0.3), mf::test::settle_stance(), run(0.6); };
+		a.a[0x87B] = 5;
+		poses(10), changed();
+		check(off(want) < 0.001, "  a big weapon: its own stance (" + num(off(want) * 1000, 2) + " mm)");
+		a.a[0x8B5] = 1, a.a[0x87B] = 0;
+		poses(19), changed();
+		check(off(want) < 0.001, "  two weapons: theirs (" + num(off(want) * 1000, 2) + " mm)");
+		a.a[0x8B5] = 0, a.a[0x87B] = 40;
+		run(0.6);
+		check(off(a.pose) < 0.001, "  a type the game has no motions for: her own stance");
+		a.a[0x87B] = 1;
+		poses(1), changed();
+		// put away
+		mf::set_weapon(false);
+		run(0.1);
+		const float leaving = mf::test::stance();
+		run(0.5);
+		check(leaving > 0.1f && leaving < 0.9f && !draw() && a.same(), "put away: over a quarter second, then the bones as they were");
+		mf::set_weapon(true);
+		frame(), draw(), mf::test::settle_stance(), run(0.6);
+		mf::set_player(0);
+		check(!draw() && a.same(), "  nobody's: nothing");
+		mf::set_weapon(false);
+		mf::set_on(false);
 	}
 
 	// The hand's move, for the weapon trails: the game's hand moved by it is the drawn hand
@@ -1123,6 +1234,7 @@ int main()
 	test_others_stop();
 	test_states();
 	test_weapon();
+	test_armed();
 	test_hand();
 	test_zones();
 	test_time();

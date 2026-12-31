@@ -75,11 +75,13 @@ namespace hifi::motion
 			bool planted, has_home, has_ground, has_reach;
 			int8_t stay; // -1: not stopping; else whether it stays where it is
 			float yaw;   // which way the body faced when it was put down
+			float put[3]; // home, then
 		} foot[2];
 		float feet_share, stride; // (feet_share below 0: not begun)
 		float moved, tread;       // (moving, the frame before; how long it has run without getting anywhere)
 		float faced, settled;     // (which way it faced, the frame before; how long it has stood without turning)
 		float went;               // (how long it has been moving)
+		bool posed;               // (the pose's own feet are where they were the frame before)
 		bool tap;                 // (its last stop was from a step or two)
 		float ride, on_floor; // (the body off the game's height, on steps; how long the root has stood on the floor)
 		float way[3];

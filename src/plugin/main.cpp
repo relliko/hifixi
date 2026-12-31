@@ -1324,7 +1324,7 @@ public:
 		{
 			const bool out = arg == "weapon" ? !hifi::game::motionfeed::weapon() : arg == "weapon on";
 			hifi::game::motionfeed::set_weapon(out);
-			say(out ? "Weapon drawn: on your screen only, the game doesn't know (/hifi weapon puts it away)." : "Weapon put away.");
+			say(out ? "Weapon drawn, in its fighting stance: on your screen only, the game doesn't know (/hifi weapon puts it away)." : "Weapon put away.");
 		}
 		else if (arg == "nativechars motion" || arg == "nativechars motion on" || arg == "nativechars motion off") // (docs/character-motion.md)
 		{

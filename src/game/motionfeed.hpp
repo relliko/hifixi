@@ -39,8 +39,9 @@ namespace hifi::game::motionfeed
 	// attachment slots 0x7F and 0x7E). The game isn't told: no battle music, and engaging draws it with its own lock
 	void set_weapon(bool out);
 	bool weapon();
-	// Before apply(), whether that's on or not. False: the bones as they were
-	bool hold_weapon(uintptr_t actor, uintptr_t sk2, chars::bone *bones, uint32_t count);
+	// Its stance and walk are a fight's too (motion/stance: the game's own motions, in step with the unarmed ones it plays).
+	// Before apply(), whether that's on or not; the arguments as its. False: the bones as they were
+	bool hold_weapon(uintptr_t actor, uintptr_t node, uintptr_t sk2, uintptr_t matrix, chars::bone *bones, uint32_t count);
 	// How far this frame's correction took the actor's main hand (attachment slot 0x7F): from the game's place to the drawn
 	// one, rows 0-3, x y z each, on row vectors in the world. False when the actor isn't corrected in this frame
 	bool hand_move(uintptr_t actor, float rows[12]);
@@ -62,6 +63,9 @@ namespace hifi::game::motionfeed
 		void set_clock(double (*seconds)());
 		void set_ground(const motion::surface *g); // in place of the zone's (null: the zone's again)
 		// In place of apply() (null: the real one again)
+		// The stance being read from the game's files on a thread of its own waited for
+		void settle_stance();
+		float stance(); // (0..1: how much of it is shown)
 		using apply_fn = bool (*)(chars::bone *bones, uint32_t count);
 		void set_apply(apply_fn f);
 	}

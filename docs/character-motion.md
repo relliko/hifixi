@@ -135,8 +135,17 @@ ground and 34 on a hill. After the correction whatever the game had on a grip go
 **`/hifi weapon` (Alex, 2026-12-31)** carries yours drawn while you aren't fighting. It does what the game's own rule does
 (actor +0x87E and +0x888: what the items in each hand hang from), in HiFi XI's copy of your bones only. Nothing of the
 game's is written, so there's no battle music, nobody else sees it, and engaging plays the game's drawing with its lock.
-Sitting, resting, fishing and riding are left as the game has them. The arms are the ordinary walk's and run's. It's off
-again at the next start.
+Sitting, resting, fishing, riding and emotes are left as the game has them. It's off again at the next start.
+
+**With it she stands and moves as in a fight** (Alex, 2026-12-31; `src/motion/stance`). The motions are the game's, out of
+the player's own files: a race has a set for each weapon type (actor +0x87B), and others for a weapon in each hand
+(+0x8B5; the client's tables at 35D754 and 35D7C4). A set's stance (`btl0`, `btl1`) replaces the idle whole. Its walks
+and runs (`wlk1`, `run1`, `mvl1`, ...) are upper bodies made to the unarmed ones' legs, frame for frame, so they go over
+the game's at the frame it's at, with the weight it blends them by. A quarter second in and out. The set is read on a
+thread of its own. While the game itself has the weapon out (+0x83C) nothing is laid over its pose.
+
+**Feet step into a new stance** of the pose's own, here or in a real fight: one at a time, when it has moved a foot's place
+by more than 4 cm. They used to stay up to 20 cm off it.
 
 ## Which characters
 
