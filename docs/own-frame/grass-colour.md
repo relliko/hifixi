@@ -30,6 +30,8 @@ took its sun darkening and lamp glow out altogether). The blades take their ligh
 - The map's drawer says the light it drew with (`sun::set_ground_light`, from `zone_shadow::record`); `draw_floor` takes
   it and writes into the map's header (words 6 to 12) what a ground facing up gets in all (ambient + sun x its height)
   and the sun's part of that. Not said: the game's usual daylight (ambient 0.39 of the sun's, grass.hlsl `floor_light`).
+- (Since the fuller grass, docs/grass.md, the lookups are made once a point, not a blade, and the blade's own facing
+  shares the sun's part out over it.)
 - Each blade looks up the sun's cascades, the casters' map and the clouds' map at its root (`blade_light`, the same
   HLSL as the zone's pass, compiled into grass.hlsl) and multiplies the map's colour by (all - sun's part x shadow) /
   all, a channel each: what the zone's pass leaves of the shaded ground beside it. Then the lamps' glow at the root

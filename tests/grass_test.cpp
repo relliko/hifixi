@@ -1343,7 +1343,9 @@ int main(int argc, char **argv)
 		lq.time = 0.0f;
 		lq.distance = 20.0f;
 		draw_stats after_stats = {};
-		auto after = [&](const hifi::sun::block *nb) {
+		// (a blade's light is its point's, looked up by the point's first vertex and used from the next frame on
+		// (grass.hlsl point_light): the picture is the second frame's under the same light)
+		auto after_once = [&](const hifi::sun::block *nb) {
 			options(nb);
 			world_begin();
 			barrier(g.list, world, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
@@ -1352,6 +1354,10 @@ int main(int argc, char **argv)
 			std::vector<uint8_t> out = g.read(world, 4);
 			r.release_old(0);
 			return out;
+		};
+		auto after = [&](const hifi::sun::block *nb) {
+			after_once(nb);
+			return after_once(nb);
 		};
 		// (the blades' brightness around the looked-at one: the pixels greener than red, as the first test's; and how many)
 		auto blades_luma = [&](const std::vector<uint8_t> &img, const std::vector<uint8_t> &mask_of, uint32_t *count = nullptr) {
@@ -1384,13 +1390,34 @@ int main(int argc, char **argv)
 		const std::vector<uint8_t> by_lamp = after(&lamp_block);
 		const uint32_t by_lamp_native = after_stats.blade_native;
 		uint32_t blade_px = 0;
-		const double l_plain = blades_luma(plain, plain, &blade_px), l_shade = blades_luma(in_shade, plain), l_lamp = blades_luma(by_lamp, plain);
+		const double l_plain = blades_luma(plain, plain, &blade_px), l_shade = blades_luma(in_shade, plain), l_lamp = blades_luma(by_lamp, plain), l_sun = blades_luma(in_sun, plain);
 		std::printf("  1b3 the blades' own light: %u blade pixels by the looked-at one, %.1f with no block; under the full cascade %.1f (%.2f of it), "
-			"under the glow %.1f; under the empty cascade %d apart\n", blade_px, l_plain, l_shade, l_plain > 0.0 ? l_shade / l_plain : 0.0, l_lamp, most(in_sun, plain));
+			"under the glow %.1f; under the empty cascade %.1f\n", blade_px, l_plain, l_shade, l_plain > 0.0 ? l_shade / l_plain : 0.0, l_lamp, l_sun);
 		check(blade_px > 300 && plain_native == 0, "1b3: with no block the blades are lit by nothing of it");
-		check(in_sun_native == hifi::sun::kHasSun && most(in_sun, plain) == 0, "1b3: lit from the block, a blade the sun reaches is as without it (byte for byte)");
+		check(in_sun_native == hifi::sun::kHasSun && l_sun > 0.8 * l_plain && l_sun < 1.4 * l_plain,
+			"1b3: lit from the block by an overhead sun, blades are about as bright as their ground's light alone makes them");
 		check(l_shade > 0.36 * l_plain && l_shade < 0.5 * l_plain, "1b3: a blade under the cascade's shadow keeps what the ground keeps (the sun's part taken, the ambient left)");
 		check(by_lamp_native == hifi::sun::kHasLamps && l_lamp > 1.15 * l_plain, "1b3: the block's lamps light the blades by them");
+		{
+			// A low sun: seen through from behind, the blades are brighter than with it at the viewer's back. (No ground
+			// map here, so the ground's light is the usual daylight by the sun's height: the same both ways.)
+			hifi::sun::block low[2] = { empty, empty };
+			const float ax = at.x - eye.x, az = at.z - eye.z, al = std::sqrt(ax * ax + az * az);
+			for (int k = 0; k < 2; ++k)
+			{
+				const float way = k == 0 ? 1.0f : -1.0f; // (0: past the blades, 1: behind the viewer)
+				low[k].gpu.sun[0] = way * 0.96f * ax / al;
+				low[k].gpu.sun[1] = -0.28f;
+				low[k].gpu.sun[2] = way * 0.96f * az / al;
+			}
+			const double l_behind = blades_luma(after(&low[0]), plain), l_front = blades_luma(after(&low[1]), plain);
+			std::printf("  1b3 a low sun: %.1f past the blades, %.1f at the viewer's back\n", l_behind, l_front);
+			check(l_behind > 1.1 * l_front, "1b3: a low sun glows through the blades toward the viewer");
+			// The first frame with nothing kept (after zoning): lit already, not black
+			fresh_memory();
+			const std::vector<uint8_t> first = after_once(&lamp_block);
+			check(most(first, by_lamp) == 0, "1b3: a new zone's first frame is lit as the ones after it");
+		}
 		{
 			// (the ground is no one's here: nothing shades in these frames)
 			int ground_off = 0;
@@ -1446,7 +1473,7 @@ int main(int argc, char **argv)
 		g.device->CreateRenderTargetView(split, nullptr, split_rtv);
 		draw_stats marker_stats = {};
 		bool with_motion = false; // (the blades' motion written beside them, FSR 2's: three targets then)
-		auto marker = [&](const hifi::sun::block *nb, bool with_split, bool fx_lamp, std::vector<uint8_t> *words) {
+		auto marker_once = [&](const hifi::sun::block *nb, bool with_split, bool fx_lamp, std::vector<uint8_t> *words) {
 			options(nb);
 			world_begin();
 			const float none[4] = {};
@@ -1485,6 +1512,10 @@ int main(int argc, char **argv)
 			std::vector<uint8_t> out = g.read(world, 4);
 			r.release_old(0);
 			return out;
+		};
+		auto marker = [&](const hifi::sun::block *nb, bool with_split, bool fx_lamp, std::vector<uint8_t> *words) {
+			marker_once(nb, with_split, fx_lamp, nullptr); // (the light there from the second frame on)
+			return marker_once(nb, with_split, fx_lamp, words);
 		};
 		std::vector<uint8_t> words_on, words_none, words_bare;
 		const std::vector<uint8_t> no_lamp = marker(nullptr, true, false, &words_none); // (no block: unmarked words)
@@ -1585,7 +1616,7 @@ int main(int argc, char **argv)
 		std::printf("  someone standing on the looked-at blade: %u pixels change, centred at (%.0f, %.0f) (the blade at (%.0f, %.0f)); %u differ between two frames alone\n",
 			changed, cxs, cys, px, py, same_twice);
 		check(same_twice == 0, "the same frame twice is the same picture");
-		check(changed > 100, "grass bends away from who stands in it"); // (a 1-yalm circle holds a few tufts at this size)
+		check(changed > 50, "grass bends away from who stands in it"); // (thin blades, in a 1-yalm circle at this size)
 		check(std::fabs(cxs - px) < 60.0 && std::fabs(cys - py) < 60.0, "only around where they stand");
 		check(g.report_messages() == 0, "no debug-layer errors (pushed aside)");
 	}
@@ -1666,6 +1697,25 @@ int main(int argc, char **argv)
 		check(g_trodden < g_before * 0.85, "stood on for a while, the grass stays trodden down after they've gone");
 		check(away_trodden == 0, "only where they stood");
 		check(g_recovered + 2 >= g_before * 0.97 && g_recovered <= g_before * 1.03 + 2, "four minutes later it's back up");
+
+		// Out of the camera's sight only one blade a point is drawn, and its wear still kept: stood on while the camera
+		// looks the other way, trodden when it looks back
+		{
+			fresh_memory();
+			double c = 100.0;
+			draw_stats toward = {}, turned = {};
+			for (int i = 0; i < 4; ++i, c += 0.25)
+				frame(c, nullptr, 0, 0, nullptr, 0, 1.0f, &toward);
+			const camera kept = cam;
+			for (int k = 0; k < 4; ++k) // (the view turned about: its x and z the other way)
+				cam.view[k * 4] = -cam.view[k * 4], cam.view[k * 4 + 2] = -cam.view[k * 4 + 2];
+			for (int i = 0; i < 100; ++i, c += 0.25)
+				frame(c, someone, 1, 0, nullptr, 0, 1.0f, &turned);
+			cam = kept;
+			const uint32_t g_unseen = at_blade(frame(c, nullptr, 0, 0, nullptr, 0, 1.0f));
+			std::printf("  stood on out of sight: %u green pixels (%u before); %u blades looking there, %u looking away\n", g_unseen, g_before, toward.blades, turned.blades);
+			check(g_unseen < g_before * 0.85, "the grass wears down out of the camera's sight too");
+		}
 
 		// Fighting wears it down faster: 5 s each
 		auto five_seconds = [&](uint32_t fighting) {

@@ -99,7 +99,7 @@ namespace hifi::settings
 				{ _, 50.0f, 80.0f, 140.0f } },
 			{ "GrassHeight", tab::world, "Grass", "Height", "How tall the blades are.", "%.2f yalms", "Grass", false,
 				{ _, 0.6f, 0.75f, 0.75f } },
-			{ "GrassTuft", tab::world, "Grass", "Blades in a tuft", "How thick the grass grows.", nullptr, "Grass", false,
+			{ "GrassTuft", tab::world, "Grass", "Thickness", "How thick the grass grows.", nullptr, "Grass", false,
 				{ _, 6.0f, 10.0f, 12.0f } },
 			{ "GrassWear", tab::world, "Grass", "Trodden down", "Grass bends under people walking and wears down where they fight, "
 				"growing back over a few minutes (0: off).", "%.2f", "Grass", false, { 0.0f, 1.0f, 1.0f, 1.0f } },

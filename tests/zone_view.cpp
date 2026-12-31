@@ -48,8 +48,7 @@
  *     the light split's words (sun_shadows.hpp "The grass"). ZONE_VIEW_GRASS_AFTER=1: the blades after the shading pass
  *     in one draw; ZONE_VIEW_GRASS_DISTANCE=<yalms>. The blades' GPU time is printed with the passes'.
  *
- *   ZONE_VIEW_GRASS_HEIGHT=<yalms>, ZONE_VIEW_GRASS_TUFT=<blades>: the settings' (0.5, 5); ZONE_VIEW_GRASS_FULL=<blades a
- *     point near>: the fuller grass on trial (grass::look::fuller)
+ *   ZONE_VIEW_GRASS_HEIGHT=<yalms>, ZONE_VIEW_GRASS_TUFT=<blades>: the settings' (0.5, 5)
  *
  * Characters standing in the zone (for judging their light without logging in):
  *   ZONE_VIEW_CHAR=<spec>[|<spec>[|<spec>]]: up to three characters drawn by the plugin's own character pass
@@ -912,8 +911,9 @@ int main(int argc, char **argv)
 		at[1] = eye[1] + std::sin(tilt);
 		at[2] = eye[2] + std::cos(yaw) * std::cos(tilt);
 	}
-	const mat4 view = look_at(eye, at, up), proj = perspective(top ? 0.9f : 1.0f, float(W) / H, 0.5f, 20000.0f);
-	const mat4 vp = mul(view, proj);
+	mat4 view = look_at(eye, at, up);
+	const mat4 proj = perspective(top ? 0.9f : 1.0f, float(W) / H, 0.5f, 20000.0f);
+	mat4 vp = mul(view, proj);
 
 	// The frame: every placement (the nearest first when there are more than a pass holds), a day's light and fog
 	hifi::zone::frame &f = hifi::zone::frame_slot(1);
@@ -1513,11 +1513,6 @@ int main(int argc, char **argv)
 			fl.height = std::strtof(v, nullptr);
 		if (const char *v = std::getenv("ZONE_VIEW_GRASS_TUFT"); v != nullptr)
 			fl.tuft = std::atoi(v);
-		if (const char *v = std::getenv("ZONE_VIEW_GRASS_FULL"); v != nullptr && std::atoi(v) != 0)
-		{
-			fl.fuller = true;
-			fl.fuller_blades = std::atoi(v);
-		}
 		std::printf("ZONE_VIEW_GRASS: %u points baked\n", file.blade_count());
 	}
 	// The blades at the zone's end (after the zone pass, before World FX's own draw): grass::look::phase_t::blades
@@ -1615,8 +1610,40 @@ int main(int argc, char **argv)
 		fx_ms.push_back(1000.0 * double(v[3] - v[2]) / double(stamp_hz));
 		stamps_back->Unmap(0, nullptr);
 	};
+	// (ZONE_VIEW_WALK="<yalms a frame> <seconds a frame> <film>": from the tenth frame on the camera, and the characters
+	// with it, go that far along the yaw each frame, the grass's wind and wear with the time; each of those frames goes
+	// to <film>, rows of R8G8B8A8, for a look at what moves. ZONE_VIEW_WIND=<0..2>: the weather's wind along +x)
+	float walk = 0.0f, walk_time = 0.0f;
+	FILE *film = nullptr;
+	if (const char *wv = std::getenv("ZONE_VIEW_WALK"); wv != nullptr && fx)
+	{
+		char path[260] = "";
+		if (std::sscanf(wv, "%f %f %259s", &walk, &walk_time, path) == 3)
+			fopen_s(&film, path, "wb");
+		fl.wear = 1.0f;
+		fl.clock = 1.0;
+	}
+	if (const char *wv = std::getenv("ZONE_VIEW_WIND"); wv != nullptr)
+		fl.wx.wind_strength = std::strtof(wv, nullptr);
 	for (uint64_t n = 1; fx && n < last; ++n)
 	{
+		if (film != nullptr && n > 10)
+		{
+			const float step[2] = { std::sin(yaw) * walk, std::cos(yaw) * walk };
+			eye[0] += step[0], at[0] += step[0], eye[2] += step[1], at[2] += step[1];
+			view = look_at(eye, at, up);
+			vp = mul(view, proj);
+			std::memcpy(f.view_proj, vp.m, sizeof(vp.m));
+			std::memcpy(f.camera, eye, sizeof(eye));
+			std::memcpy(cam.view, view.m, sizeof(cam.view));
+			for (view_char &c : chars)
+				for (auto &bone : c.placed)
+					bone.m[9] += step[0], bone.m[11] += step[1];
+			for (uint32_t k = 0; k < fl.actor_count; ++k)
+				const_cast<float *>(fl.actors)[k * 4] += step[0], const_cast<float *>(fl.actors)[k * 4 + 2] += step[1];
+			fl.time += walk_time;
+			fl.clock += walk_time;
+		}
 		list->ClearRenderTargetView(t.rtv, sky, 0, nullptr);
 		list->ClearDepthStencilView(t.dsv, D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL, 1.0f, 0, 0, nullptr);
 		hifi::zone::draw_target ft = t;
@@ -1640,6 +1667,23 @@ int main(int argc, char **argv)
 			list->EndQuery(stamps, D3D12_QUERY_TYPE_TIMESTAMP, 3);
 			list->ResolveQueryData(stamps, D3D12_QUERY_TYPE_TIMESTAMP, 0, 4, stamps_back, 0);
 		}
+		if (film != nullptr && n >= 10)
+		{
+			D3D12_RESOURCE_BARRIER fb = {};
+			fb.Transition.pResource = target;
+			fb.Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
+			fb.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
+			list->ResourceBarrier(1, &fb);
+			D3D12_TEXTURE_COPY_LOCATION to = {}, from = {};
+			to.pResource = readback;
+			to.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+			to.PlacedFootprint.Footprint = { DXGI_FORMAT_R8G8B8A8_UNORM, W, H, 1, pitch };
+			from.pResource = target;
+			from.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+			list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+			std::swap(fb.Transition.StateBefore, fb.Transition.StateAfter);
+			list->ResourceBarrier(1, &fb);
+		}
 		lamp_faces += fs.lamp_map_faces;
 		lamp_copies += fs.lamp_native_copies;
 		if (n == 1 || n + 1 == last || !error.empty())
@@ -1654,6 +1698,16 @@ int main(int argc, char **argv)
 		WaitForSingleObject(e, 60000);
 		stamps_read();
 		surroundings_after(direct);
+		if (film != nullptr && n >= 10)
+		{
+			uint8_t *rows = nullptr;
+			if (SUCCEEDED(readback->Map(0, nullptr, reinterpret_cast<void **>(&rows))))
+			{
+				for (UINT y = 0; y < H; ++y)
+					fwrite(rows + size_t(y) * pitch, 4, W, film);
+				readback->Unmap(0, nullptr);
+			}
+		}
 		alloc->Reset();
 		list->Reset(alloc, nullptr);
 		wfx.release_old(0);
@@ -1663,6 +1717,8 @@ int main(int argc, char **argv)
 			hifi::sun::detail::g.at = GetTickCount64();
 		}
 	}
+	if (film != nullptr)
+		fclose(film);
 	list->ClearRenderTargetView(t.rtv, sky, 0, nullptr);
 	list->ClearDepthStencilView(t.dsv, D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL, 1.0f, 0, 0, nullptr);
 	{

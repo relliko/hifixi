@@ -248,6 +248,8 @@ namespace grass
 	// Lamps whose glow the shading pass adds, at most (the nearest lit ones in view: the add-on picks them)
 	constexpr uint32_t kMaxLamps = 16;
 
+	constexpr int kBladesATuft = 6;
+
 	struct look
 	{
 		// Which of the passes this draw makes: all of them (the world's end, as before); the blades alone, into the
@@ -259,11 +261,7 @@ namespace grass
 		float height = 0.5f;    // yalms, before the per-blade variation
 		float width = 0.03f;    // half the base, yalms
 		float color[3] = { 0.33f, 0.52f, 0.16f }; // the hue; brightness comes from the ground
-		int tuft = 5;           // blades per baked point
-		// A trial (grass.hlsl "THE FULLER GRASS"): many thin blades in clumps, thinning smoothly with distance, lit by
-		// how they face; tuft and width are then its own
-		bool fuller = false;
-		int fuller_blades = 48; // blades per baked point, near
+		int tuft = 5;           // how thick it grows: kBladesATuft blades per baked point near, for each
 		float time = 0.0f;      // seconds, for the wind
 		const float *actors = nullptr; // characters and monsters near: x, y, z (their feet), radius each
 		uint32_t actor_count = 0;      // (at most kMaxActors are used)
