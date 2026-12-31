@@ -67,6 +67,7 @@ namespace hifi::motion
 		{
 			float off[3], off_v[3], lock[3], home[3], normal[3];
 			float ground, step, hop, reach, uneven;
+			float slip[3], give[3], height; // (eased: moved onto one stair step, before and after landing; how high a step has it)
 			bool planted, has_home, has_ground, has_reach;
 			int8_t stay; // -1: not stopping; else whether it stays where it is
 		} foot[2];

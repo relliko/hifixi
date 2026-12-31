@@ -390,17 +390,25 @@ namespace hifi::motion
 					}
 					if (stopping)
 						planted = f.stay == 1;
+					// (onto one step of a stair: over a few frames, never in one)
+					v3 slip(f.slip), aim;
 					if (moving < 1.0f)
 					{
 						v3 on = w.at;
 						one_step(on, w.toe);
-						w.at = mix(w.at, on, smooth(0, 1, 1.0f - moving));
+						aim = (on - w.at) * smooth(0, 1, 1.0f - moving);
 					}
+					slip = slip + (aim - slip) * (1.0f - std::exp(-dt * 12.0f));
+					slip.to(f.slip);
+					w.at = w.at + slip;
+					v3 give = v3(f.give) * std::exp(-dt * 14.0f);
 					if (planted && !f.planted)
 					{
 						lock = w.at + off;
 						lock.y = 0;
+						const v3 here = lock;
 						one_step(lock, w.toe);
+						give = here - lock;
 					}
 					const v3 was = off;
 					const auto ease = [&] { // (lets go with the speed it has, and settles)
@@ -412,8 +420,8 @@ namespace hifi::motion
 					};
 					if (planted && f.step <= 0.0f)
 					{
-						off = v3(lock.x - w.at.x, 0, lock.z - w.at.z);
-						if (!stopping && len(off) > kHoldLoose * z)
+						off = v3(lock.x + give.x - w.at.x, 0, lock.z + give.z - w.at.z);
+						if (!stopping && len(off) > kHoldLoose * std::max(z, 0.6f)) // (a small body covers as much ground a step)
 							f.step = 1.0f, f.hop = 0.05f * z;
 					}
 					else
@@ -430,6 +438,7 @@ namespace hifi::motion
 						if (v > 5.0f)
 							off_v = off_v * (5.0f / v);
 					}
+					give.to(f.give);
 					f.planted = planted;
 					w.at.x += off.x;
 					w.at.z += off.z;
@@ -458,12 +467,16 @@ namespace hifi::motion
 					}
 					if (!f.has_ground)
 						f.ground = h, f.has_ground = true, kUp.to(f.normal);
-					f.ground += (h - f.ground) * (1.0f - std::exp(-dt * (planted ? 45.0f : 22.0f)));
+					f.ground += (h - f.ground) * (1.0f - std::exp(-dt * (planted && std::fabs(h - f.ground) < 0.07f * z ? 45.0f : 22.0f)));
 					v3 normal(f.normal);
 					normal = unit(normal + (n - normal) * (1.0f - std::exp(-dt * 18.0f)));
 					normal.to(f.normal);
 					w.normal = normal;
-					const float hop = f.step > 0.0f ? std::sin(kPi * f.step) * f.hop : 0.0f;
+					// (a step begun in the middle of another goes on from the height it has)
+					float hop = f.step > 0.0f ? std::sin(kPi * f.step) * f.hop : 0.0f;
+					if (hop < f.height)
+						hop = std::max(hop, f.height - 0.6f * z * dt);
+					f.height = hop;
 					w.at.y = -(f.ground + root.y - w.ankle0.y + hop);
 					hs[i] = f.ground - rootH;
 					floor[i] = f.ground;
@@ -510,7 +523,16 @@ namespace hifi::motion
 					const v3 hip = r.P[l.hip], to = at - hip;
 					// (by halving: near straight the length has its peak just inside the knees' limit, and a quicker search
 					// falls to the wrong side of it)
-					const float d = std::clamp(len(to), size(3.0f), size(-3.0f));
+					float far_to = len(to);
+					if (l.reach > 0.0f)
+					{
+						// past what the pose itself reaches the leg gives way softly: pulled straight at once, its knee
+						// locks for some frames and then snaps back, which shakes (long legs most)
+						const float has = len(r.P[l.ankle] - hip), end = std::max(l.reach * l.length * r.scale[l.hip][0], has + 0.004f * z);
+						if (far_to > has)
+							far_to = has + (end - has) * (1.0f - std::exp(-(far_to - has) / (end - has)));
+					}
+					const float d = std::clamp(far_to, size(3.0f), size(-3.0f));
 					float a = -3.0f, c = 3.0f;
 					for (int k = 0; k < 18; ++k)
 					{

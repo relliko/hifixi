@@ -118,8 +118,11 @@ namespace hifi::motion
 		if (out.chest == 0 || out.neck == 0 || out.head == 0)
 			return false;
 		for (leg &l : out.legs)
+		{
+			l.reach = 0.985f;
 			for (int n = 0; n < 2; ++n)
 				l.least[n] = 1.0f * kDeg, l.most[n] = e->knee_max_deg * kDeg;
+		}
 		// The waist's flaps: the bones the idling and running motions' third layer moves (research/motion-demo/bodies.py)
 		switch (which)
 		{

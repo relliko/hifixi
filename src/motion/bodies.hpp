@@ -12,6 +12,7 @@ namespace hifi::motion
 	{
 		uint8_t hip = 0, knee[2] = {}, knees = 0, ankle = 0, toe = 0; // knees: hinges, 2 or 1 (knee[0] alone then)
 		float length = 0.0f;                                          // hip to ankle, straight, unscaled
+		float reach = 0.0f;                                           // the most of its length we stretch it to (0: all of it, abruptly)
 		float least[2] = {}, most[2] = {};                            // how far each knee may be bent by us: radians from the rest pose
 	};
 

@@ -84,6 +84,7 @@ namespace
 	{
 		// (the demo counts a knee's 1 to 62 degrees from how she stands, not from the skeleton's rest pose)
 		const float stands[2][2] = { { -2.20f, -2.35f }, { 2.99f, 3.20f } };
+		b.legs[0].reach = b.legs[1].reach = 0; // (and it lets a leg lock straight)
 		for (int i = 0; i < 2; ++i)
 			for (int k = 0; k < 2; ++k)
 				b.legs[i].least[k] = (stands[i][k] + 1.0f) / 57.29578f, b.legs[i].most[k] = (stands[i][k] + 62.0f) / 57.29578f;
@@ -126,7 +127,8 @@ namespace
 							tip = std::max(tip, apart(p.out[n][b.chains[c].bone[k]], r.demo(p.at[n])[b.chains[c].bone[k]]));
 			}
 			// (looking at something, the demo's head stopped as short of it as the animation holds the head low: 5 degrees)
-			check(p.left_alone == 0 && far < 0.01f && turn < (std::string(scene) == "look" ? 6.0f : 1.0f), std::string("the demo's ") + scene + " (" + which + "): furthest " + num(far * 100, 2) + " cm (bone " + std::to_string(far_bone) + " at " +
+			// (a step begun in the middle of another no longer jumps to the ground first, as the demo's did on the hill)
+			check(p.left_alone == 0 && far < (std::string(scene) == "hill" ? 0.015f : 0.01f) && turn < (std::string(scene) == "look" ? 6.0f : std::string(scene) == "hill" ? 2.0f : 1.0f), std::string("the demo's ") + scene + " (" + which + "): furthest " + num(far * 100, 2) + " cm (bone " + std::to_string(far_bone) + " at " +
 				num(far_at / 120.0, 2) + " s), " + num(turn, 2) + " degrees (bone " + std::to_string(turn_bone) + " at " + num(turn_at / 120.0, 2) + " s)");
 			if (head_and_loose)
 				check(tip < 0.02f, std::string("  its loose parts: furthest ") + num(tip * 100, 2) + " cm");
@@ -402,6 +404,50 @@ namespace
 		}
 	}
 
+	// Shaking: how sharply a knee's path (against the actor) turns from step to step, its third difference
+	void test_shaking()
+	{
+		for (const want_body &w : kBodies)
+		{
+			mo::skeleton sk;
+			mo::body b;
+			if (!load_body(w.name, sk, b))
+				continue;
+			float usual[2] = {}, most[2] = {};
+			for (const char *scene : scenes::kScenes)
+			{
+				recording r;
+				if (!r.load(kRecordings + "in_" + w.name + "_" + scene + ".bin"))
+					continue;
+				const scenes::ground g(scene);
+				how h;
+				h.measured = true;
+				const played p = play(r, sk, b, &g, h);
+				for (int ours = 0; ours < 2; ++ours)
+				{
+					std::vector<float> all;
+					for (size_t n = 3; n < p.out.size(); ++n)
+						for (const mo::leg &l : b.legs)
+						{
+							float d[3] = {};
+							const float by[4] = { -1, 3, -3, 1 };
+							for (int k = 0; k < 4; ++k)
+							{
+								const mo::bone *f = ours ? p.out[n - 3 + k].data() : r.pose(uint32_t(n - 3 + k));
+								for (int c = 0; c < 3; ++c)
+									d[c] += by[k] * (f[l.knee[l.knees - 1]].m[9 + c] - r.step(uint32_t(n - 3 + k))[1 + c]);
+							}
+							all.push_back(std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]));
+						}
+					std::sort(all.begin(), all.end());
+					most[ours] = std::max(most[ours], all.back());
+					usual[ours] = std::max(usual[ours], all[all.size() * 95 / 100]);
+				}
+			}
+			check(usual[1] < usual[0] * 1.6f && most[1] < std::max(0.1f, most[0] * 1.15f), std::string(w.name) + ": the knees' shaking, 95 in 100 under " + num(usual[1] * 1000, 0) + " mm, the game " + num(usual[0] * 1000, 0) + "; the most " + num(most[1] * 1000, 0) + ", the game " + num(most[0] * 1000, 0));
+		}
+	}
+
 	void test_stops()
 	{
 		mo::skeleton sk;
@@ -578,6 +624,7 @@ int main()
 	test_bodies();
 	test_feet();
 	test_head_and_loose();
+	test_shaking();
 	test_stops();
 	test_robust();
 	test_time();
