@@ -395,6 +395,25 @@ namespace
 			gamewater::status() == "drawn: no water meshes known for zone 105; wading ripples hidden (0 steps in water so far)",
 			"zone 105 with a water file but no meshes listed: empty list, wading ripples still hidden (" + gamewater::status() + ")");
 
+		// Jeuno's open sea (docs/jeuno-sea.md): the game's sheets hidden with it, water file or not
+		const std::vector<std::string> sheets = { "2low", "lowc", "lows" };
+		gamewater::update(244);
+		check(names(mem) == sheets && feet(mem) == "shown", "zone 244 without a water file: the game's sea sheets on the list, footsteps as they were (" +
+			gamewater::status() + ")");
+		settings["WaterSea"] = "0";
+		gamewater::update(244);
+		check(names(mem).empty(), "  WaterSea 0: the game's sea drawn (" + gamewater::status() + ")");
+		settings.erase("WaterSea");
+		set_settings("0");
+		gamewater::update(244);
+		check(names(mem).empty(), "  Water 0: the game's sea drawn (" + gamewater::status() + ")");
+		set_settings("1");
+		write_file(folder + "worldfx-water\\246.bin", "WTR2");
+		gamewater::update(246);
+		check(names(mem) == sheets && feet(mem) == "hidden", "zone 246 with one: the sheets, the wading ripples hidden too (" + gamewater::status() + ")");
+		gamewater::update(243);
+		check(names(mem).empty(), "zone 243: not the sheets");
+
 		folder_given.clear();
 		gamewater::update(100);
 		check(names(mem).empty() && feet(mem) == "shown" && gamewater::status() == "drawn: World FX's folder isn't known",

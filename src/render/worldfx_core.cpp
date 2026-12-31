@@ -743,6 +743,7 @@ namespace
 		g.renderer->unload();
 		g.renderer->unload_water();
 		g.renderer->unload_sea();
+		g.look.open_sea = false;
 		g.renderer->unload_shadow();
 		g.renderer->unload_wet();
 		g.renderer->unload_rain();
@@ -855,7 +856,11 @@ namespace
 			uint32_t sheets = 0;
 			std::string why;
 			char sea_status[160];
-			if (grass::read_sea_file(sea_path.c_str(), sea, sheets, why) && g.renderer->upload_sea(sea, why))
+			// (Jeuno's: the whole sea made here, out to the horizon, whatever its file holds: docs/jeuno-sea.md)
+			g.look.open_sea = grass::make_open_sea(zone, sea) && g.renderer->upload_sea(sea, why);
+			if (g.look.open_sea)
+				std::snprintf(sea_status, sizeof(sea_status), "zone %u: the open sea to the horizon, %u triangles", zone, sea.blade_count() / 3);
+			else if (grass::read_sea_file(sea_path.c_str(), sea, sheets, why) && g.renderer->upload_sea(sea, why))
 				std::snprintf(sea_status, sizeof(sea_status), "zone %u: %u sheets, %u triangles", zone, sheets, sea.blade_count() / 3);
 			else
 				std::snprintf(sea_status, sizeof(sea_status), "zone %u: %s", zone, why == "no file for this zone" ? "no sea" : why.c_str());
@@ -1529,7 +1534,7 @@ namespace
 				reach = w.fog_end;
 			else if (fresh && w.record && w.draw_distance > 0.0f)
 				reach = w.draw_distance;
-			g.look.sea_distance = std::clamp(reach, g.look.water_distance, 8000.0f);
+			g.look.sea_distance = g.look.open_sea ? hifi::open_sea::kDrawn : std::clamp(reach, g.look.water_distance, 8000.0f);
 		}
 		// The add-on's own sky: from the record the zone is lit by now (its sky part: the gradient the game draws its dome
 		// from, which the shading pass repaints smooth), only where the game draws a dome (segments > 2: none in dungeons
@@ -2056,7 +2061,8 @@ namespace
 			return;
 		}
 		g.skip = nullptr;
-		const bool water_on = (g.look.water || g.look.water_debug) && g.renderer != nullptr && g.renderer->water_loaded();
+		const bool water_on = g.renderer != nullptr &&
+			((g.look.water || g.look.water_debug) && g.renderer->water_loaded() || g.look.water && g.look.sea && g.renderer->sea_loaded());
 		const bool rain_on = (g.rain_on || g.snow_on) && g.renderer != nullptr && g.renderer->rain_loaded();
 		if (!g.enabled && !shading_on() && !water_on && g.look.fireflies <= 0.0f && !rain_on && !g.vis_on && !look_on())
 		{
