@@ -23,6 +23,7 @@
 #include <mutex>
 #include <string>
 #include <vector>
+#include "full_speed.hpp"
 
 namespace
 {
@@ -319,7 +320,8 @@ int main()
 		counts c;
 		const std::vector<std::string> st = hifi::framegen::status();
 		c.line = st.size() > 1 ? st[1] : std::string();
-		const size_t at = c.line.find("; ");
+		// (the counts' own "; ": the state before them may have one too, "...; it gave too little the last time")
+		const size_t counts_at = c.line.find(" frames prepared"), at = counts_at != std::string::npos ? c.line.rfind("; ", counts_at) : std::string::npos;
 		if (at != std::string::npos)
 			sscanf_s(c.line.c_str() + at, "; %u frames prepared, %u made between, %u shown twice, %u failed, turned on/off %u times", &c.prepared, &c.made, &c.twice,
 				&c.failed, &c.switches);
