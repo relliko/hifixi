@@ -103,7 +103,8 @@ namespace grass
 		// 2 x 2 order's turn, whether the last frame's picture is carried over and where the two pictures are, their size,
 		// the steps, the frame's count, the slab, toward the light, how dense
 		// ... and their shadows' map (kCloudShadowSize texels a side, kCloudShadowReach yalms each way from the camera)
-		constexpr UINT kCloudParams = 40;
+		// ... and the game's own sheets the game-like clouds follow (three float4)
+		constexpr UINT kCloudParams = 52;
 		constexpr UINT kCloudShadowSize = 128;
 		constexpr float kCloudShadowReach = 600.0f;
 		// ... and after the clouds' the host's casters' map (grass.hlsl kCaster; rule bit 4096: set_casters): its rows for a
@@ -974,6 +975,120 @@ namespace grass
 		const int a = int(h) % 24, b = (a + 1) % 24;
 		const float f = float(h - std::floor(h));
 		return sky.light[a] + (sky.light[b] - sky.light[a]) * f;
+	}
+
+	bool read_cloud_sheets(const wchar_t *path, std::vector<cloud_sheet> &out, std::string &error)
+	{
+		out.clear();
+		FILE *f = nullptr;
+		if (_wfopen_s(&f, path, L"r") != 0 || f == nullptr)
+		{
+			error = "no worldfx-clouds.txt in HiFi XI's folder";
+			return false;
+		}
+		char line[2048];
+		while (fgets(line, sizeof(line), f) != nullptr)
+		{
+			if (line[0] < '0' || line[0] > '9')
+				continue;
+			char *at = line;
+			cloud_sheet s;
+			s.zone = uint32_t(std::strtoul(at, &at, 10));
+			while (*at == ' ')
+				++at;
+			if (std::strlen(at) < 5 || at[4] != ' ')
+				continue;
+			const char name[5] = { at[0], at[1], at[2], at[3], 0 };
+			s.name = weather_name(name);
+			at += 4;
+			float v[4 + 24 * 3] = {};
+			int n = 0;
+			for (; n < 4 + 24 * 3; ++n)
+			{
+				char *end = nullptr;
+				v[n] = std::strtof(at, &end);
+				if (end == at || !std::isfinite(v[n]) || v[n] < 0.0f || v[n] > (n < 4 ? 4.0f : 255.0f))
+					break;
+				at = end;
+			}
+			if (n != 4 + 24 * 3)
+				continue;
+			s.hidden = std::min(v[0], 1.0f);
+			s.uneven = std::min(v[1], 1.0f);
+			s.low = std::min(v[2], 1.0f);
+			s.mottle = std::min(v[3], 1.0f);
+			for (int i = 0; i < 24 * 3; ++i)
+				s.grey[i / 3][i % 3] = v[4 + i] / 255.0f;
+			// (sheets that hide nothing anywhere: none)
+			if (s.hidden > 0.005f || s.low > 0.02f)
+				out.push_back(s);
+		}
+		fclose(f);
+		if (out.empty())
+		{
+			error = "worldfx-clouds.txt holds no clouds";
+			return false;
+		}
+		return true;
+	}
+
+	const cloud_sheet *cloud_sheet_of(const std::vector<cloud_sheet> &sheets, uint32_t zone, uint32_t name)
+	{
+		const weather_kind *k = weather_by_name(name);
+		for (const cloud_sheet &s : sheets)
+			if (s.zone == zone && (s.name == name || (k != nullptr && (s.name == weather_name(k->name) || s.name == weather_name(k->second)))))
+				return &s;
+		return nullptr;
+	}
+
+	void clouds_as_the_game(const std::vector<cloud_sheet> &sheets, uint32_t zone, const weather &w, double hour, look::weather_fx &wx)
+	{
+		if (!w.known || w.name == 0 || !std::isfinite(hour))
+			return;
+		const bool changing = w.before != 0 && w.change < 1.0f;
+		const float f = changing ? std::clamp(w.change, 0.0f, 1.0f) : 1.0f;
+		const cloud_sheet *const side[2] = { changing ? cloud_sheet_of(sheets, zone, w.before) : nullptr, cloud_sheet_of(sheets, zone, w.name) };
+		const float share[2] = { 1.0f - f, f };
+		const double h = std::fmod(std::fmod(hour, 24.0) + 24.0, 24.0);
+		const int h0 = int(h) % 24, h1 = (h0 + 1) % 24;
+		const float part = float(h - std::floor(h));
+		float on = 0.0f, hidden = 0.0f, low = 0.0f, mottle = 0.0f, whole = 0.0f, peak = 0.0f, seen = 0.0f, grey[3] = {};
+		for (int i = 0; i < 2; ++i)
+		{
+			if (side[i] == nullptr || share[i] <= 0.0f)
+				continue;
+			const cloud_sheet &s = *side[i];
+			// (each weather's grey by how much of it shows)
+			const float shows = share[i] * (std::max(s.hidden, s.low) + 1e-3f);
+			on += share[i];
+			hidden += share[i] * s.hidden;
+			low += share[i] * s.low;
+			mottle += shows * s.mottle;
+			// (even all over: one sheet, whether it hides much, an overcast's, or a little, mist's; uneven: patches)
+			const float uneven = s.hidden > 0.005f ? s.uneven / s.hidden : 1.0f, t = std::clamp((uneven - 0.1f) / 0.25f, 0.0f, 1.0f);
+			whole += shows * (1.0f - t * t * (3.0f - 2.0f * t));
+			peak += shows * std::clamp(1.0f + 2.0f * uneven, 1.0f, 2.0f);
+			for (int c = 0; c < 3; ++c)
+				grey[c] += shows * (s.grey[h0][c] + (s.grey[h1][c] - s.grey[h0][c]) * part);
+			seen += shows;
+		}
+		if (on <= 0.0f || seen <= 0.0f)
+			return;
+		wx.sheet = on;
+		wx.sheet_hidden = hidden / on;
+		wx.sheet_low = low / on;
+		wx.sheet_mottle = mottle / seen;
+		wx.sheet_whole = whole / seen;
+		wx.sheet_peak = peak / seen;
+		// (fair weather's patches over about half the sky, as sunshine's are; fine weather's few, low down, as they were)
+		const float patchy = on * std::clamp((wx.sheet_hidden - 0.05f) / 0.15f, 0.0f, 1.0f);
+		wx.cloud_cover += (std::max(wx.cloud_cover, 0.72f) - wx.cloud_cover) * patchy;
+		for (int c = 0; c < 3; ++c)
+			wx.sheet_grey[c] = grey[c] / seen;
+		// (an overcast's own grey over the sky: no veil of ours over that, nor a darker sky under it)
+		const float over = on * std::clamp((wx.sheet_hidden - 0.3f) / 0.2f, 0.0f, 1.0f);
+		wx.cloud_veil *= 1.0f - over;
+		wx.sky_dark *= 1.0f - over;
 	}
 
 	float weather_light(const weather &w)
@@ -6137,6 +6252,15 @@ namespace grass
 			std::memcpy(&c[36], &map_size, 4);
 			c[37] = cloud_shade ? shadow_strength : 0.0f;
 			c[38] = c[39] = 0.0f;
+			c[40] = part(wx.sheet_hidden, 1.0f);
+			c[41] = part(wx.sheet_low, 1.0f);
+			c[42] = part(wx.sheet_mottle, 1.0f);
+			c[43] = wx.cloud_style == 1 ? 0.0f : part(wx.sheet, 1.0f);
+			for (int i = 0; i < 3; ++i)
+				c[44 + i] = part(wx.sheet_grey[i], 1.0f);
+			c[47] = part(wx.sheet_whole, 1.0f);
+			c[48] = std::max(part(wx.sheet_peak, 4.0f), 1.0f);
+			c[49] = c[50] = c[51] = 0.0f;
 		}
 		// (bits 1, 2, 4 and 16 were the colour rules', the capsule shadows' and the shading pass's lamps': not set any more)
 		const uint32_t rules = (haze_written ? 32u : 0u) | (wet_written ? 64u : 0u) | (sky_written ? 128u : 0u) | (wear_written ? 256u : 0u) | (wx_written ? 512u : 0u) |

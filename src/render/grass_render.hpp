@@ -182,6 +182,20 @@ namespace grass
 	bool read_clear_sky_file(const wchar_t *path, std::vector<clear_sky> &out, std::string &error);
 	// Its light at a Vana'diel hour (0..24): linear between the hours, round midnight, as the game blends its keyframes
 	float clear_sky_light(const clear_sky &sky, double hour);
+	// The game's own cloud sheets in a zone and weather (tools/bake_clouds.py, worldfx-clouds.txt next to the add-on;
+	// docs/clouds-as-the-game.md): how much of the sky they hide on average, 25 degrees up and higher and 3 to 15 degrees up
+	// (0..1), how uneven that is, how mottled their grey (its deviation over its mean), and their grey at each Vana'diel
+	// hour (0..1). A weather the file doesn't have there has no sheets in the game.
+	struct cloud_sheet
+	{
+		uint32_t zone = 0, name = 0;
+		float hidden = 0.0f, uneven = 0.0f, low = 0.0f, mottle = 0.0f;
+		float grey[24][3] = {};
+	};
+	bool read_cloud_sheets(const wchar_t *path, std::vector<cloud_sheet> &out, std::string &error);
+	// A zone's sheets in a weather (either of its names); null: none
+	const cloud_sheet *cloud_sheet_of(const std::vector<cloud_sheet> &sheets, uint32_t zone, uint32_t name);
+
 	// The game's own sun (or moon) light in the weather's record: its colour's luminance times the zone's intensity (0
 	// when the record isn't known)
 	float weather_light(const weather &w);
@@ -438,6 +452,12 @@ namespace grass
 			// ... and their style: 0 game-like (thin, soft, stretched layers in the sky's own colours, as the game's are), 1
 			// volumetric (heaps lit by the sun, dark bases, bright edges)
 			int cloud_style = 0;
+			// The game's own sheets, which the game-like clouds follow (clouds_as_the_game): how much (0: the game has none
+			// here, 1), the share of the sky they hide high up and low down, how mottled their grey is, and that grey
+			// (whole: 1 one even sheet over all of it .. 0 patches with clear sky between, peak: how much those hide where
+			// they're thickest, times the average)
+			float sheet = 0.0f, sheet_hidden = 0.0f, sheet_low = 0.0f, sheet_mottle = 0.0f, sheet_whole = 0.0f, sheet_peak = 1.0f;
+			float sheet_grey[3] = {};
 			// Lightning: how bright its flash is now (0 none: the scene lit cool white for a moment, the sky and clouds with
 			// it), and its bolt's (0 none) with where it is: its bearing (radians from north toward east), how high it
 			// starts (radians over the horizon), its shape (a number of its own)
@@ -500,6 +520,10 @@ namespace grass
 	// gloom lit as its record lights the zone, the veil in its fog's colour), into wx; what moves (the wind's direction,
 	// the clouds' drift, the lightning, the ground's height) and the settings are the caller's
 	void weather_look(const weather &w, const look::sky_dome &dome, look::weather_fx &wx);
+	// The clouds of wx (weather_look's, the game-like style's) as much of the sky, as solid and as grey as the game's own
+	// sheets are in this zone, weather and hour, blended through a change as the weather is. Left as they are where the game
+	// has no sheets.
+	void clouds_as_the_game(const std::vector<cloud_sheet> &sheets, uint32_t zone, const weather &w, double hour, look::weather_fx &wx);
 
 	// The game's sky dome as it draws it (client-notes "Sky": 03D640): each band between two stops cut into this many
 	// strips (one per 0.083 of height, at least one), each strip's edges coloured by the stops' bytes scaled and cut to

@@ -245,7 +245,7 @@ static const uint kWx = kWear + 2 + 2 * kMaxCuts + 8;
 // 0 none); [kSnow + 3] the trails' (trail_at). The window (kSnowWindow squares a side, a uint a square as the rain's: the
 // topmost surface's y as float bits, what it is in the low 2 bits: 0 nothing, 1 leaves or steep, 2 ground facing up,
 // 3 water) is t0 in the shading pass, in the wet mask's place (they never fall together).
-static const uint kSnow = kWx + 16 + 10 + 4;
+static const uint kSnow = kWx + 16 + 13 + 4;
 static const uint kSnowWindow = 256;
 bool snowy() { return ((crowd.x >> 16) & 8192) != 0; }
 bool weather_fx() { return ((crowd.x >> 16) & 512) != 0; }
@@ -1151,7 +1151,10 @@ float3 star_field(float3 d, float px, float time, float many)
 // moon lights them; [kCloud + 6] toward the light (the world's, y down), w: how much the fine noise eats their edges;
 // [kCloud + 7] x: how dense they are (light taken out a yalm, in the thickest), y: their style (0 game-like: thin, soft,
 // stretched layers in the sky's own colours, as the game's are; 1 volumetric heaps, lit by the sun); [kCloud + 8],
-// [kCloud + 9]: their shadows' map (cloud_shadow_ps, below).
+// [kCloud + 9]: their shadows' map (cloud_shadow_ps, below); [kCloud + 10], [kCloud + 11] the game's own cloud sheets
+// here, which the game-like style follows (docs/clouds-as-the-game.md): the share of the sky they hide high up and low
+// down, how mottled their grey is, how much to follow them (0: the game has none); their grey now, w: one even sheet (1) or patches with
+// clear sky between (0); [kCloud + 12] x: how much patches hide where they're thickest, times the average.
 static const uint kCloud = kWx + 16;
 bool own_clouds() { return ((crowd.x >> 16) & 1024) != 0; }
 
@@ -1320,6 +1323,28 @@ float phase_hg(float mu, float g)
 // more at the top than underneath. Lit as the weather lights them (their colour where lit, [kWx + 5], underneath,
 // [kWx + 6]: the record's gradient and sun colour); by the moon's light ([kSky + 13].w) a cool grey. Far off they fade
 // toward the sky's own colour, and at the horizon into it.
+// The mottling of the game's sheets along a view ray (about -2 .. 2, its deviation about 1): ragged patches some 150 yalms
+// across with finer and finer ones in them (each of its own slant, so none line up where the noise repeats), a little
+// longer along the wind, drifting with the clouds. The fine ones go where a pixel takes in many of them, low down.
+float sheet_mottle(float3 w, cloud_slab s, float4 drift)
+{
+	float range = shell_at(max(-w.y, 0.0), s.bottom);
+	float2 g = (eye.xz + w.xz * range - s.drift_yalms) / kBaseTexel.xz;
+	float2 t = float2(dot(g, s.along) * 0.7, dot(g, float2(-s.along.y, s.along.x)));
+	float sum = 0.0, all = 0.0, amount = 1.0, often = 1.7;
+	[unroll] for (uint i = 0; i < 4; ++i)
+	{
+		float2 q = t * often;
+		float kept = amount / (1.0 + pow(range * often / 5500.0, 2.0));
+		sum += kept * (cloud_tex(float3(q.x, 5.0 + 13.0 * i, q.y), kNoiseBase, 0) - 0.61);
+		all += kept * kept;
+		amount *= 0.72;
+		often *= 2.13;
+		t = float2(0.8 * t.x - 0.6 * t.y, 0.6 * t.x + 0.8 * t.y);
+	}
+	return clamp(sum / sqrt(max(all, 1e-4)) * 4.5, -2.5, 2.0);
+}
+
 float4 cloud_march(float3 w, float up, float jitter)
 {
 	cloud_slab sl = slab_now();
@@ -1437,6 +1462,22 @@ float4 cloud_march(float3 w, float up, float jitter)
 	}
 	// By the moon's light, either style: no brighter than the night sky round them by much (they don't glow)
 	sum = lerp(sum, min(sum, (sky_at * 1.4 + 0.03) * a), moon);
+	// Where the game has cloud sheets of its own in this weather, the game-like clouds hide as much of the sky as those do
+	// and in their grey, by day and by night: an overcast a whole sheet, denser and darker or thinner and lighter where the
+	// clouds are, fair weather's only where there are clouds
+	float4 sheet = actors[kCloud + 10];
+	[branch] if (sheet.w > 0.0)
+	{
+		float own = 1.0 - T;
+		float hides = lerp(sheet.y, sheet.x, smoothstep(0.17, 0.42, up));
+		float4 sheet_rgb = actors[kCloud + 11];
+		float mottled = sheet_mottle(w, sl, drift);
+		float there = lerp(saturate(own * actors[kCloud + 12].x * hides * (1.0 + 0.3 * mottled)), hides, sheet_rgb.w) * smoothstep(0.0, 0.06, up);
+		float3 grey = sheet_rgb.rgb * max(1.0 + sheet.z * mottled, 0.0);
+		sum = lerp(sum, grey * there, sheet.w);
+		T = lerp(T, 1.0 - there, sheet.w);
+		fade = lerp(fade, 1.0, sheet.w);
+	}
 	// (the brightest of them eased toward white rather than cut off at it: a soft knee from 0.75)
 	float3 over = max(sum - 0.75, 0.0);
 	sum = min(sum, 0.75) + 0.25 * (1.0 - exp(-over / 0.25));

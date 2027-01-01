@@ -18,6 +18,7 @@
  *   build\feed_test.exe     (from this folder)
  */
 
+#include "../src/render/sun_core.hpp"
 #include "../src/game/feed.hpp"
 #include "../src/game/gamerain.hpp"
 #include "../src/game/gamewater.hpp"
@@ -228,6 +229,7 @@ namespace
 		g_sent = sent();
 		g_casting = 0;
 		g_drawing = 1;
+		hifi::sun_core::g_recorder = hifi::sun_core::g_only = false;
 		g_settings = { { "HideFlare", "1" }, { "HideGameWater", "0" }, { "HideGameRain", "0" }, { "VisTest", "0" } };
 		char temp[MAX_PATH] = "";
 		GetTempPathA(MAX_PATH, temp);
@@ -566,6 +568,32 @@ namespace
 				now += 1.0;
 				hifi::game::feed::frame(e, p, now);
 				check(at[0] == 0xE9, "hidden again");
+				// (HiFi XI recording the pieces: the sun's core stays, the je the game's, the wash after the pieces jumped over)
+				const uint8_t *const wash = at - 10 + 0x9F;
+				check(wash[0] == 0xA1, "the wash after the pieces as the game has it");
+				hifi::sun_core::g_recorder = true;
+				now += 1.0;
+				hifi::game::feed::frame(e, p, now);
+				int32_t over = 0, rel = 0;
+				std::memcpy(&over, wash + 1, 4);
+				std::memcpy(&rel, at + 2, 4);
+				check(at[0] == 0x0F && at[1] == 0x84 && wash[0] == 0xE9 && wash + 5 + over == at + 6 + rel && hifi::sun_core::g_only,
+					"the sun's core alone: the flare runs, its wash jumped over to where the je goes");
+				g_settings["HideFlare"] = "0";
+				now += 1.0;
+				hifi::game::feed::frame(e, p, now);
+				check(at[0] == 0x0F && wash[0] == 0xA1 && !hifi::sun_core::g_only, "the whole flare shown: the wash back");
+				g_settings["HideFlare"] = "1";
+				now += 1.0;
+				hifi::game::feed::frame(e, p, now);
+				check(wash[0] == 0xE9, "the core alone again");
+				hifi::sun_core::g_recorder = false;
+				now += 1.0;
+				hifi::game::feed::frame(e, p, now);
+				check(at[0] == 0xE9 && wash[0] == 0xA1 && !hifi::sun_core::g_only, "not recorded any more: all of it hidden");
+				hifi::sun_core::g_recorder = true;
+				now += 1.0;
+				hifi::game::feed::frame(e, p, now);
 			}
 		}
 

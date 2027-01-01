@@ -197,7 +197,7 @@ namespace hifi::settings
 
 			// The game's own, left out where HiFi XI draws its own
 			{ "HideFlare", tab::game, "Left out", "The game's lens flare",
-				"The rings the game draws across the screen when you look toward the sun aren't drawn.", nullptr, nullptr, false,
+				"The rings the game draws across the screen when you look toward the sun aren't drawn. The sun itself stays.", nullptr, nullptr, false,
 				{ 0.0f, 1.0f, 1.0f, 1.0f } },
 			{ "HideGameWater", tab::game, "Left out", "The game's water, where HiFi XI draws its own",
 				"The game's scrolling water layers, and the ripples at a wading character's feet, aren't drawn where HiFi XI draws "

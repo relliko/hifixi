@@ -6392,6 +6392,160 @@ float4 ps_main(vout i) : SV_Target { return i.c; }
 					heaps_most, heaps_mean);
 				check(soft_most < 20.0 && soft_mean < 8.0 && heaps_most < 35.0 && heaps_mean < 10.0, "by night neither style's clouds glow");
 			}
+			// The game's own cloud sheets followed (clouds_as_the_game, data\worldfx-clouds.txt; docs\clouds-as-the-game.md)
+			{
+				std::vector<cloud_sheet> sheets;
+				std::string why;
+				const bool read = read_cloud_sheets(L"data\\worldfx-clouds.txt", sheets, why);
+				const cloud_sheet *const clod245 = cloud_sheet_of(sheets, 245, weather_name("clod")), *const suny245 = cloud_sheet_of(sheets, 245, weather_name("suny"));
+				check(read && sheets.size() > 400 && clod245 != nullptr && suny245 != nullptr && cloud_sheet_of(sheets, 245, weather_name("clo1")) == clod245,
+					("the game's cloud sheets read, a zone's by either of a weather's names " + why).c_str());
+				std::vector<cloud_sheet> none;
+				check(!read_cloud_sheets(L"data\\not-there.txt", none, why) && none.empty() && !why.empty(), "  no file: none, and why");
+				if (clod245 != nullptr && suny245 != nullptr)
+				{
+					weather w;
+					w.known = true;
+					w.name = weather_name("clod");
+					look::weather_fx x;
+					x.cloud_veil = 0.08f;
+					clouds_as_the_game(sheets, 245, w, 12.5, x);
+					check(x.sheet == 1.0f && x.sheet_hidden == clod245->hidden && x.cloud_veil < 1e-3f &&
+							std::fabs(x.sheet_grey[1] - 0.5f * (clod245->grey[12][1] + clod245->grey[13][1])) < 1e-4f, "its share and its grey between two hours");
+					w.before = weather_name("suny");
+					w.change = 0.5f;
+					x = look::weather_fx();
+					clouds_as_the_game(sheets, 245, w, 12.0, x);
+					check(std::fabs(x.sheet_hidden - 0.5f * (clod245->hidden + suny245->hidden)) < 1e-4f, "a change blended");
+					w.name = weather_name("rain");
+					x = look::weather_fx();
+					clouds_as_the_game(sheets, 245, w, 12.0, x);
+					check(x.sheet == 0.5f && x.sheet_hidden == suny245->hidden, "toward a weather without sheets: less and less followed");
+					w.before = 0;
+					x = look::weather_fx();
+					x.cloud_veil = 0.2f;
+					clouds_as_the_game(sheets, 245, w, 12.0, x);
+					check(x.sheet == 0.0f && x.cloud_veil == 0.2f, "none there: the clouds as they were");
+				}
+				// A sky lit as a weather's record has it at an hour (scene), drawn without the sheets and with them
+				auto scene = [&](uint32_t zone, const char (&name)[5], double hour, const look::sky_dome &d, const float sun_rgb[3], float power, const float fog[3],
+								 std::vector<uint8_t> &before, std::vector<uint8_t> &after, look::weather_fx &x) {
+					weather w;
+					w.known = w.record = true;
+					w.name = weather_name(name);
+					for (int i = 0; i < 3; ++i)
+						w.sun_color[i] = sun_rgb[i], w.record_fog_color[i] = fog[i];
+					w.intensity = power;
+					const double theta = hour / 24.0 * 6.283185307179586;
+					float sun[3] = { float(std::sin(theta)), float(std::cos(theta)), 0.0f };
+					look::sky_dome lit = d;
+					if (sun[1] > 0.0f)
+					{
+						sun[0] = -sun[0], sun[1] = -sun[1];
+						lit.moon = 1.0f, lit.moon_lit = 0.6f;
+					}
+					look::weather_fx old;
+					weather_look(w, lit, old);
+					old.wind[0] = -1.0f, old.wind[1] = 0.0f;
+					old.cloud_light = std::clamp((-sun[1] + 0.04f) / 0.12f, 0.0f, 1.0f);
+					old.ground_y = at.y;
+					x = old;
+					clouds_as_the_game(sheets, zone, w, hour, x);
+					for (int k = 0; k < 2; ++k)
+					{
+						draw_stats st;
+						std::vector<uint8_t> &q = k == 0 ? before : after;
+						for (int f = 0; f < 8; ++f)
+							q = cloud_frame(sky_cam, lit, k == 0 ? old : x, sun, f == 0, st);
+					}
+				};
+				struct figures
+				{
+					double rgb[3] = {}, deviation = 0.0, purple = 0.0;
+				};
+				auto high_up = [&](const std::vector<uint8_t> &q) {
+					figures f;
+					double n = 0.0, sum = 0.0, square = 0.0;
+					for (UINT y = 0; y < H; ++y)
+						for (UINT px = 0; px < W; ++px)
+							if (!in(pole, px, y) && ray_for(sky_cam, px + 0.5f, y + 0.5f).y < -0.4226f)
+							{
+								const size_t i = (size_t(y) * W + px) * 4;
+								const double lum = lum_of(q, i);
+								for (int k = 0; k < 3; ++k)
+									f.rgb[k] += q[i + k];
+								sum += lum, square += lum * lum, n += 1.0;
+							}
+					for (double &c : f.rgb)
+						c /= n;
+					f.deviation = std::sqrt(std::max(square / n - sum / n * sum / n, 0.0));
+					f.purple = f.rgb[2] - f.rgb[1];
+					return f;
+				};
+				// Jeuno in clouds after sunset and by night: the game's grey over the purple sky, and its mottling to be seen
+				// (they were the sky's own colour there, 2026-12-31); by day an overcast too
+				const float dusk_light[3] = { 0.3f, 0.28f, 0.3f }, dusk_fog[3] = { 0.3f, 0.27f, 0.32f };
+				struct hour_case { double hour; const look::sky_dome &d; } cases[] = { { 12.0, noon }, { 18.25, night }, { 22.0, night } };
+				for (const hour_case &c : cases)
+				{
+					std::vector<uint8_t> before, after;
+					look::weather_fx x;
+					scene(245, "clod", c.hour, c.d, dusk_light, 1.5f, dusk_fog, before, after, x);
+					draw_stats st;
+					const figures sky_f = high_up(cloud_frame(sky_cam, c.d, calm, overhead, true, st)), b = high_up(before), a = high_up(after);
+					double off = 0.0;
+					for (int k = 0; k < 3; ++k)
+						off = std::max(off, std::fabs(a.rgb[k] - (sky_f.rgb[k] * (1.0 - x.sheet_hidden) + 255.0 * x.sheet_grey[k] * x.sheet_hidden)));
+					std::printf("  clouds at %.2f: the sky %.0f %.0f %.0f, before %.0f %.0f %.0f (deviation %.1f), now %.0f %.0f %.0f (%.1f), at most %.1f off the game's sheets' mean\n", c.hour,
+						sky_f.rgb[0], sky_f.rgb[1], sky_f.rgb[2], b.rgb[0], b.rgb[1], b.rgb[2], b.deviation, a.rgb[0], a.rgb[1], a.rgb[2], a.deviation, off);
+					check(x.sheet == 1.0f && off < 8.0 && a.purple < 0.5 * sky_f.purple, "  clouds hide as much of the sky, in the game's grey");
+					check(a.deviation > 1.5, "  and are seen in it");
+				}
+				// Skies from the game's files for a look (tools\cloud_scenes.py), when they've been written
+				if (FILE *f = nullptr; fopen_s(&f, "build\\sky_scenes.txt", "r") == 0 && f != nullptr)
+				{
+					if (FILE *c = nullptr; fopen_s(&c, "build\\sky_scenes_cam.txt", "w") == 0 && c != nullptr)
+					{
+						std::fprintf(c, "%u %u %.8f %.8f %.8f", W, H, sky_cam.proj[0], sky_cam.proj[5], sky_cam.proj[11]);
+						for (float v : sky_cam.view)
+							std::fprintf(c, " %.8f", v);
+						std::fclose(c);
+					}
+					char text[2048];
+					while (std::fgets(text, sizeof(text), f) != nullptr)
+					{
+						char *p = text, name[5] = {};
+						const uint32_t zone = uint32_t(std::strtoul(p, &p, 10));
+						std::memcpy(name, p + 1, 4);
+						p += 5;
+						const double hour = std::strtod(p, &p);
+						float v[39] = {};
+						for (float &one : v)
+							one = std::strtof(p, &p);
+						float colours[8][3], heights[8];
+						std::memcpy(colours, v + 7, sizeof(colours));
+						std::memcpy(heights, v + 31, sizeof(heights));
+						const float light[3] = { v[0] / 255.0f, v[1] / 255.0f, v[2] / 255.0f }, fog[3] = { v[4] / 255.0f, v[5] / 255.0f, v[6] / 255.0f };
+						std::vector<uint8_t> before, after;
+						look::weather_fx x;
+						scene(zone, name, hour, dome_of(colours, heights, 10), light, v[3], fog, before, after, x);
+						for (int k = 0; k < 2; ++k)
+						{
+							char file[128];
+							std::snprintf(file, sizeof(file), "build\\scene_%u_%s_%05.2f_%s.ppm", zone, name, hour, k == 0 ? "before" : "after");
+							if (FILE *o = nullptr; fopen_s(&o, file, "wb") == 0 && o != nullptr)
+							{
+								const std::vector<uint8_t> &q = k == 0 ? before : after;
+								std::fprintf(o, "P6 %u %u 255\n", W, H);
+								for (size_t i = 0; i < size_t(W) * H; ++i)
+									std::fwrite(&q[i * 4], 1, 3, o);
+								std::fclose(o);
+							}
+						}
+					}
+					std::fclose(f);
+				}
+			}
 			check(g.report_messages() == 0, "no debug-layer errors (clouds)");
 
 			// Lightning: the flash's frame against the one before (the same clouds, no flash) and the one after

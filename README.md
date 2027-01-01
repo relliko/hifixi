@@ -49,7 +49,7 @@ Check your server's rules on client modifications before using it.
    - `plugins\hifixi.dll`;
    - `bootloader\dxgi.dll`: HiFi XI's starter, which starts it before the game makes its Direct3D 12 device;
    - `bootloader\d3d8.dll`: HiFi XI's Direct3D 8 translator, and `bootloader\d3d8-shader-cache\`, its shaders compiled ahead;
-   - `bootloader\worldfx-sunlit.txt` and `worldfx-clearsky.txt`.
+   - `bootloader\worldfx-sunlit.txt`, `worldfx-clearsky.txt` and `worldfx-clouds.txt`.
    If a `d3d8.dll` (dgVoodoo's) was already in `bootloader`, keep it somewhere else in case you want it back.
 2. Add `/load hifixi` to your boot script (`scripts\default.txt`).
 3. If you used **hifps**, **drawcull** or the **worldfx** addon, leave them out: HiFi XI does their work. If they're loaded in a part of the script you can't edit, add `/addon unload <name>` for each before `/load hifixi`.

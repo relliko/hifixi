@@ -59,6 +59,7 @@
 #include "slotmark.hpp"
 #include "directmark.hpp"
 #include "../fx/fxframe.hpp"
+#include "../render/sun_core.hpp"
 #include "../fx/fxtextures.hpp"
 #include "../bake/dat.hpp"
 #include "../zone/zone_gpu.hpp"
@@ -1969,7 +1970,8 @@ namespace hifi::game::fxdraw
 		// texture by the name +0x44 points at (075690: its first dword a texture object, else the texture manager's [VA
 		// 0490B970] +8 list searched by name bytes 8-15 at +0x14, next +0x38); 352180 / 3520A8: SRCALPHA / ONE, no z,
 		// LIGHTING and fog off; colour DIFFUSE x TEXTURE x 2, alpha that x TFACTOR x 2 (TFACTOR VA 0490BC0C, 0548D0's colour);
-		// WRAP; quads x 2 triangles.
+		// WRAP; quads x 2 triangles. With the rings left out (sun_core::g_only, the HideFlare setting) only the sun's core: the
+		// pieces at t 0, as far as the sun is up, and low down a small copy on it.
 		bool record_flare(uintptr_t resource, int32_t vis, float x, float y, float fx_, float fy)
 		{
 			fx::frame &f = *g.f;
@@ -2013,7 +2015,11 @@ namespace hifi::game::fxdraw
 				g.n.texture++;
 				return false;
 			}
-			const uint32_t n = uint32_t(quads) * 6;
+			const bool only = sun_core::g_only;
+			if (only && !sun_core::of_sun(name))
+				return false;
+			const float shown = only ? sun_core::shown(sun_core::g_up) : 1.0f, low = only ? sun_core::low(sun_core::g_up) * shown : 0.0f;
+			const uint32_t n = uint32_t(quads) * 6 * (only ? 2 : 1);
 			if (f.element_count >= fx::kMaxElements || f.draw_count + 1 > fx::kMaxDraws || f.vertex_count + n > fx::kMaxVertices ||
 				f.runs.load(std::memory_order_relaxed) + 2 >= fx::kMaxRuns)
 			{
@@ -2028,6 +2034,11 @@ namespace hifi::game::fxdraw
 				const float t = at<float>(p + 4);
 				const uint32_t m = uint32_t(at<int8_t>(p + 2)) * 6;
 				uintptr_t v = p + 0x14;
+				if (only && t != 0.0f)
+				{
+					p = v + uintptr_t(m) * 24;
+					continue;
+				}
 				for (uint32_t i = 0; i < m; ++i, v += 24)
 				{
 					if (w >= f.vertex_count + n)
@@ -2036,7 +2047,9 @@ namespace hifi::game::fxdraw
 						return false; // (more vertices in the pieces than +0x36 says: the game draws +0x36's)
 					}
 					const uint32_t c = at<uint32_t>(v + 12);
-					const uint32_t a = std::min<uint32_t>((c >> 24) * uint32_t(vis) >> 8, 0xFF);
+					uint32_t a = std::min<uint32_t>((c >> 24) * uint32_t(vis) >> 8, 0xFF);
+					if (only)
+						a = uint32_t(float(a) * shown + 0.5f);
 					fx::vertex &o = f.vertices[w++];
 					o = fx::vertex();
 					o.pos[0] = sw * at<float>(v) + dx * t + x;
@@ -2046,6 +2059,20 @@ namespace hifi::game::fxdraw
 					o.uv[1] = at<float>(v + 20);
 				}
 				p = v;
+			}
+			if (only)
+			{
+				const uint32_t core = w - f.vertex_count;
+				for (uint32_t i = 0; low > 0.0f && i < core && w < f.vertex_count + n; ++i)
+				{
+					fx::vertex &o = f.vertices[w++];
+					o = f.vertices[f.vertex_count + i];
+					o.pos[0] = x + (o.pos[0] - x) * sun_core::kCopySize;
+					o.pos[1] = y + (o.pos[1] - y) * sun_core::kCopySize;
+					o.colour = (o.colour & 0xFFFFFFu) | uint32_t(std::min(float(o.colour >> 24) * sun_core::kCopyStrength * low, 255.0f)) << 24;
+				}
+				if (w == f.vertex_count)
+					return true; // (a flare with no piece on its light: nothing of it)
 			}
 			fx::element &out = f.elements[f.element_count];
 			out = fx::element();
@@ -2871,6 +2898,7 @@ namespace hifi::game::fxdraw
 			g.run_first = 0;
 			const uintptr_t renderer = word(g.renderer);
 			g.can_mark = g.wanted && markers_possible();
+			sun_core::g_recorder = g.native && g.can_mark && g.flare_call != 0;
 			g.taking = g.native && g.can_mark && renderer != 0 && word(g.camera) != 0;
 			if (renderer != 0)
 				std::memcpy(g.f->proj, reinterpret_cast<const void *>(renderer + 0x38DDC), 64);
@@ -2915,8 +2943,12 @@ namespace hifi::game::fxdraw
 		{
 			if (record_flare_guarded(resource, visibility, x, y, far_x, far_y))
 				return;
-			close_run();
+			if (!sun_core::g_only)
+				close_run();
 		}
+		// (the rings left out: never the game's whole flare in place of the core alone)
+		if (sun_core::g_only)
+			return;
 		using pieces_fn = void(__fastcall *)(uintptr_t, uintptr_t, int32_t, float, float, float, float, uint32_t);
 		reinterpret_cast<pieces_fn>(g.flare_pieces)(resource, 0, visibility, x, y, far_x, far_y, zero);
 	}
@@ -3240,6 +3272,7 @@ namespace hifi::game::fxdraw
 			return false;
 		}
 		// (on the game's thread, between frames: no flush running)
+		sun_core::g_recorder = false;
 		free_code(g.code);
 		state n;
 		n.sink = g.sink;

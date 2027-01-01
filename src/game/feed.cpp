@@ -3,6 +3,7 @@
 #include "gamerain.hpp"
 #include "gamewater.hpp"
 #include "glows.hpp"
+#include "../render/sun_core.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -126,13 +127,19 @@ namespace hifi::game::feed
 
 		// The lens flare: hidden unless HiFi XI's "Hide the lens flare" setting is off. Its draw (in its object's update,
 		// FFXiMain 0548D0) is skipped when its visibility test says hidden; this makes that jump (0x54AF1, je -> jmp)
-		// always taken, so the flare is never drawn. The test itself still runs. Put back on unload.
+		// always taken, so the flare is never drawn. The test itself still runs. Put back on unload. Where HiFi XI records the
+		// flare's pieces (fxdraw.cpp) the sun's core stays (sun_core.hpp): the je as the game has it, the rings dropped there,
+		// and the screen's wash after them (from 054B86) jumped over.
 		constexpr const char *kFlarePattern = "8BF88B860401000085C00F84????????85FF0F8E"; // (the je at +10)
 		struct flare_state
 		{
 			uintptr_t at = 0;
 			uint8_t saved[6] = {}, ours[6] = {};
 			bool off = false;
+			// (the wash over the screen that follows the pieces, 054B86: jumped over while only the sun's core is drawn)
+			uintptr_t wash = 0;
+			uint8_t wash_saved[5] = {}, wash_ours[5] = {};
+			bool core = false;
 			std::string why;
 		};
 		flare_state g_flare;
@@ -769,6 +776,15 @@ namespace hifi::game::feed
 				g_flare.ours[0] = 0xE9;
 				put32(g_flare.ours + 1, rel + 1);
 				g_flare.ours[5] = 0x90;
+				// (after the pieces' call at +9Ah: mov eax, [the graphics object], to a jmp where the je goes)
+				uint8_t call = 0;
+				const uintptr_t wash = m + 0x9F;
+				if (read(m + 0x9A, &call, 1) && call == 0xE8 && read(wash, g_flare.wash_saved, 5) && g_flare.wash_saved[0] == 0xA1)
+				{
+					g_flare.wash = wash;
+					g_flare.wash_ours[0] = 0xE9;
+					put32(g_flare.wash_ours + 1, uint32_t(g_flare.at + 6 + rel - (wash + 5)));
+				}
 			}
 			if (off == g_flare.off)
 				return true;
@@ -785,6 +801,39 @@ namespace hifi::game::feed
 			}
 			g_flare.off = off;
 			return true;
+		}
+
+		// The wash after the flare's pieces jumped over, or the game's again
+		bool set_wash(bool over, std::string &why)
+		{
+			if (over == g_flare.core)
+				return true;
+			const uint8_t *now = over ? g_flare.wash_saved : g_flare.wash_ours, *to = over ? g_flare.wash_ours : g_flare.wash_saved;
+			if (g_flare.wash == 0 || !code_is(g_flare.wash, now, 5) || !write_code(g_flare.wash, to, 5))
+			{
+				why = "the code after the lens flare's pieces isn't as expected";
+				return false;
+			}
+			g_flare.core = over;
+			return true;
+		}
+
+		// The flare as the setting has it: the game's (0), none of it (1), or the sun's core alone (2)
+		bool follow_flare(int want, std::string &why)
+		{
+			if (want == 2 && set_flare(false, why) && set_wash(true, why))
+			{
+				sun_core::g_only = true;
+				return true;
+			}
+			// (the core alone can't be: the whole flare left out, as before)
+			sun_core::g_only = false;
+			std::string wash;
+			const bool washed = set_wash(false, wash);
+			const bool ok = set_flare(want != 0, why);
+			if (!washed && why.empty())
+				why = wash;
+			return ok && washed;
 		}
 
 		// The game's character shadows: found once (all three receivers, or why not)
@@ -983,13 +1032,13 @@ namespace hifi::game::feed
 		{
 			const bool drawing = worldfx::drawing() != 0;
 			g_wanted.drawing = drawing;
-			const int flare = setting_on("HideFlare", true) ? 1 : 0;
+			const int flare = !setting_on("HideFlare", true) ? 0 : sun_core::g_recorder ? 2 : 1;
 			if (flare != g_wanted.flare)
 			{
 				g_wanted.flare = flare;
 				g_flare.why.clear();
 				std::string why;
-				if (!set_flare(flare == 1, why))
+				if (!follow_flare(flare, why))
 					g_flare.why = why;
 			}
 			// The game's character shadows: out while World FX casts its own (checked every time: the sun sets, a zone
@@ -1116,8 +1165,8 @@ namespace hifi::game::feed
 		g_zone.in_game = -1;
 		publish_zone(0);
 		std::string why;
-		if (g_flare.off)
-			set_flare(false, why);
+		if (g_flare.off || g_flare.core)
+			follow_flare(0, why);
 		if (g_shadows.off)
 			set_shadows(false, why);
 		vis_off();
@@ -1185,7 +1234,7 @@ namespace hifi::game::feed
 		out.push_back("glows: " + glows::status());
 		out.push_back("weather: " + weather_status());
 		out.push_back("moon: " + moon_status());
-		out.push_back(std::string("lens flare: ") + (!g_flare.why.empty() ? "shown (" + g_flare.why + ")" : g_flare.off ? "hidden" : "shown"));
+		out.push_back(std::string("lens flare: ") + (!g_flare.why.empty() ? "shown (" + g_flare.why + ")" : g_flare.off ? "hidden" : g_flare.core ? "hidden but for the sun's core" : "shown"));
 		// (World FX not drawing here: the game keeps all its own)
 		if (!g_wanted.drawing)
 		{

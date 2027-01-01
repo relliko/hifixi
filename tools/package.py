@@ -7,6 +7,7 @@ HiFi XI's release zip, laid out as Ashita's folder (unzipped there as it is):
     bootloader/d3d8-shader-cache/   the translator's shaders compiled ahead (build/d3d8/d3d8-shader-cache/)
     bootloader/worldfx-sunlit.txt   which zones have open sky (data/)
     bootloader/worldfx-clearsky.txt each zone's clear-sky light by the hour (data/)
+    bootloader/worldfx-clouds.txt   the game's own cloud sheets by zone and weather (data/)
     docs/hifixi/AMD-FidelityFX-FSR1-LICENSE.txt, AMD-FidelityFX-FSR2-LICENSE.txt, AMD-FidelityFX-SDK-LICENSE.txt
                                     the MIT licences of AMD's code built in (the SDK's: FSR 3.1, frame generation)
     README.md
@@ -37,6 +38,7 @@ FILES = [
     ('build/d3d8/d3d8.dll', 'bootloader/d3d8.dll'),
     ('data/worldfx-sunlit.txt', 'bootloader/worldfx-sunlit.txt'),
     ('data/worldfx-clearsky.txt', 'bootloader/worldfx-clearsky.txt'),
+    ('data/worldfx-clouds.txt', 'bootloader/worldfx-clouds.txt'),
     ('src/upscale/fsr1/LICENSE.txt', 'docs/hifixi/AMD-FidelityFX-FSR1-LICENSE.txt'),
     ('src/upscale/fsr2/LICENSE.txt', 'docs/hifixi/AMD-FidelityFX-FSR2-LICENSE.txt'),
     ('src/framegen/ffx/LICENSE.txt', 'docs/hifixi/AMD-FidelityFX-SDK-LICENSE.txt'),

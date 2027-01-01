@@ -29,6 +29,7 @@
 #include "gpu_crash.hpp"
 #include "vistest.hpp"
 #include "lamp_glow.hpp"
+#include "sun_core.hpp"
 #include "sun_shadows.hpp"
 #include "../backend/backend.hpp"
 #include <algorithm>
@@ -354,6 +355,9 @@ namespace
 		std::vector<grass::clear_sky> clear_skies;
 		bool clear_skies_read = false;
 		std::string clear_sky_status = "not read yet";
+		// The game's own cloud sheets by zone and weather (worldfx-clouds.txt, tools/bake_clouds.py), read with them
+		std::vector<grass::cloud_sheet> cloud_sheets;
+		std::string cloud_sheets_status = "not read yet";
 		float clear_light = 0.0f;
 		float weather_share = 1.0f;
 		// Wet path and stone in rain: the setting (how wet at most, 0 off), how wet the ground is now (as the rain, the
@@ -701,6 +705,10 @@ namespace
 			}
 			else
 				g.clear_sky_status = why + ": shadows aren't faded by the weather";
+			if (grass::read_cloud_sheets((hifi::backend::folder() + L"worldfx-clouds.txt").c_str(), g.cloud_sheets, why))
+				g.cloud_sheets_status = std::to_string(g.cloud_sheets.size()) + " zones' weathers (worldfx-clouds.txt)";
+			else
+				g.cloud_sheets_status = why + ": clouds of its own in every weather";
 		}
 		g.weather_share = 1.0f;
 		g.zone_entered_at = GetTickCount64();
@@ -1298,11 +1306,13 @@ namespace
 			return;
 		}
 		grass::weather_look(w, g.look.dome, x);
+		if (g.cloud_style == 0)
+			grass::clouds_as_the_game(g.cloud_sheets, g.zone, w, vanadiel_hour(), x);
 		const grass::weather_kind_fx k = grass::weather_fx_of(w);
 		x.wind[0] = std::sin(g.wind_bearing); // (apply_weather's: the rain's)
 		x.wind[1] = std::cos(g.wind_bearing);
 		if (!g.clouds_on)
-			x.cloud_cover = x.cloud_thick = x.cloud_veil = 0.0f;
+			x.cloud_cover = x.cloud_thick = x.cloud_veil = x.sheet = 0.0f;
 		// (the clouds lit by the game's light as it stands: the sun, full a little way up, still catching them just after it
 		// sets (they're high); by night the moon, the more of it lit the more)
 		x.cloud_quality = std::clamp(g.cloud_quality, 0, 2);
@@ -1370,9 +1380,12 @@ namespace
 			return "on; the weather isn't known yet";
 		const grass::look::weather_fx &x = g.look.wx;
 		char s[400];
-		std::snprintf(s, sizeof(s), "all of the zone's weather its own; clouds %.0f%% cover%s, wind %.2f%s, lightning %s (%u flashes), dust %.2f, heat %.2f, aurora %.2f, "
+		char sheet[96] = "";
+		if (x.sheet > 0.0f)
+			std::snprintf(sheet, sizeof(sheet), " (as the game's here: %.0f%% of the sky hidden, grey %.0f)", x.sheet_hidden * 100.0f, x.sheet_grey[1] * 255.0f);
+		std::snprintf(s, sizeof(s), "all of the zone's weather its own; clouds %.0f%% cover%s%s, wind %.2f%s, lightning %s (%u flashes), dust %.2f, heat %.2f, aurora %.2f, "
 			"fog banks %.2f, stars x%.1f; last frame: %s%s%s",
-			x.cloud_cover * 100.0f, g.clouds_on ? "" : " (off)", x.wind_strength, x.streaks > 0.0f ? " with streaks" : "",
+			x.cloud_cover * 100.0f, g.clouds_on ? "" : " (off)", sheet, x.wind_strength, x.streaks > 0.0f ? " with streaks" : "",
 			g.flashes.next != 0 ? "coming" : "none", g.flashes.count, x.dust, x.heat, x.aurora, x.gloom, x.star_boost,
 			g.last.weather ? "drawn" : "not drawn", g.last.air ? ", the air pass" : "", g.last.shimmer ? ", shimmer" : "");
 		return s;
@@ -1861,6 +1874,7 @@ namespace
 			log_message(0, text);
 		}
 		g.hour_up = float(up);
+		hifi::sun_core::g_up = float(up);
 		g.light_up = g.look.sun[1] < -0.05f;
 		const float rise = float(std::clamp(up * 3.0, 0.0, 1.0));
 		// By night the game's light is the moon (it uses the sun's slots): its shadows while it's up, at
@@ -3299,6 +3313,7 @@ static void status_lines(const worldfx::ui &u)
 	else
 		u.text_disabled("Weather: not known (HiFi XI's game side sends it)");
 	text(u, "Clear sky: %s", g.clear_sky_status.c_str());
+	text(u, "The game's clouds: %s", g.cloud_sheets_status.c_str());
 	text(u, "Wet ground: %s; wet now %.0f%%%s", g.wet_status.c_str(), g.wetness * 100.0f, g.last.wet ? " (drawn)" : "");
 	text(u, "Settled snow: %.0f%% lying%s", g.snow_cover * 100.0f, g.last.snow_cover ? " (drawn)" : "");
 	text(u, "Rain map: %s; raining now %.0f%%%s", g.rain_status.c_str(), g.raining * 100.0f,

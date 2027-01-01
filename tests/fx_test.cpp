@@ -17,6 +17,7 @@
 
 #include <d3d12.h>
 #include <dxgi1_4.h>
+#include "../src/render/sun_core.hpp"
 #include "../src/fx/fxframe.hpp"
 #include "../src/fx/fxgeo.hpp"
 #include "../src/fx/fxtextures.hpp"
@@ -1443,6 +1444,34 @@ int main()
 				ok = ok && std::fabs(cx - 1.0f / 640.0f) < 1e-6f && std::fabs(cy + 1.0f / 480.0f) < 1e-6f;
 			}
 			check(ok, name + ": a lens flare's 108 vertices placed as 03EBF0 places them (light to its mirror by t), alpha x visibility, its texture by name");
+			// The rings left out: the sun's core alone (its pieces at t 0), at the game's strength high up, a small copy on it
+			// low down, nothing once it has set, and nothing of a flare that isn't the sun's
+			auto core = [&](float up, const char *texture, const fx::frame *&out) {
+				std::memcpy(reinterpret_cast<void *>(lname + 8), texture, 8);
+				std::memcpy(reinterpret_cast<void *>(node + 0x14), texture, 8);
+				hifi::sun_core::g_only = true;
+				hifi::sun_core::g_up = up;
+				g_seen = seen();
+				g_markers = 0;
+				fd::on_flush(0);
+				fd::on_flare(lres, 0, 256, 100.0f, 50.0f, 540.0f, 430.0f, 0);
+				fd::on_flush(1);
+				hifi::sun_core::g_only = false;
+				out = g_markers == 1 ? fx::published(g_last_seq) : nullptr;
+				return out != nullptr && out->element_count == 1 ? out->draws[out->elements[0].first_draw].count : 0u;
+			};
+			const fx::frame *cf = nullptr;
+			const uint32_t high = core(0.9f, "lf01    ", cf);
+			bool centred = high >= 6 && high < 108;
+			float reach = 0.0f;
+			for (uint32_t i = 0; centred && i < high; ++i)
+				reach = std::max(reach, std::fabs(cf->vertices[cf->draws[0].first + i].pos[0] - 100.0f));
+			check(centred && std::fabs(reach - 160.0f) < 1e-3f && cf->vertices[cf->draws[0].first].colour >> 24 == 0x50, name + ": the rings left out: the piece on the sun alone, at the game's strength");
+			const uint32_t lower = core(0.05f, "lf01    ", cf);
+			check(lower == high * 2 && std::fabs(std::fabs(cf->vertices[cf->draws[0].first + high].pos[0] - 100.0f) - 160.0f * hifi::sun_core::kCopySize) < 1e-3f &&
+					cf->vertices[cf->draws[0].first + high].colour >> 24 > 0x50, name + ":   low down a small, stronger copy on it");
+			check(core(-0.05f, "lf01    ", cf) == 0 || cf->vertices[cf->draws[0].first].colour >> 24 == 0, name + ":   nothing once it has set");
+			check(core(0.9f, "molf    ", cf) == 0, name + ":   nothing of the moon's flare");
 			put<uint32_t>(s.flare_textures, mgr_kept);
 			put<uint32_t>(s.colour, colour_kept);
 		}
