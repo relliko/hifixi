@@ -405,7 +405,7 @@ namespace
 			a.draw();
 			mo::input in;
 			walking.fill(i, in);
-			in.sk = &mithra.sk, in.b = &mithra.b, in.ground = &flat, in.stride = -1, in.dt = i == 0 ? 0 : 1.0 / 60;
+			in.sk = &mithra.sk, in.b = &mithra.b, in.ground = &flat, in.stride = -1, in.walks = going ? 1 : 0, in.dt = i == 0 ? 0 : 1.0 / 60;
 			mo::adjust(*s, in, mo::options(), direct.data());
 			if (i > 240)
 				for (const uint32_t k : { 1u, uint32_t(mithra.b.chest), uint32_t(mithra.b.legs[0].ankle), uint32_t(mithra.b.legs[1].ankle) })
