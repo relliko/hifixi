@@ -138,6 +138,15 @@ int wmain(int argc, wchar_t **argv)
 	check(until([&] { return s() == mk::state::done; }) && mk::read().finished == 1 && mk::read().pack && mk::read().bytes > 0, "done, once");
 	Sleep(700);
 	check(mk::read().finished == 1, "and only once");
+	{
+		// (a run for another game folder: the same lock, nothing written here)
+		wchar_t lock[128] = L"";
+		GetEnvironmentVariableW(L"HIFIXI_TEXPACK_LOCK", lock, 128);
+		const HANDLE other = CreateMutexW(nullptr, TRUE, lock);
+		const bool seen = until([&] { return s() == mk::state::making; });
+		CloseHandle(other);
+		check(seen && until([&] { return s() == mk::state::done; }) && mk::read().finished == 1, "another folder's run comes and goes: this pack isn't called finished again");
+	}
 
 	// Deleted with a file of it still open, as HiFi XI may have it, and someone's own file beside it
 	put(pack + L"\\notes.txt", "mine");
