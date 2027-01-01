@@ -30,9 +30,11 @@ namespace hifi::motion
 		// The body's weight: it follows the actor's place on a spring, a little behind it at speed (kBehind of the full lag a
 		// spring has), so that a dead stop finds it still coming: it loses its speed over some tenths, at rest where the actor
 		// stands and not past it
+		constexpr float kBrake = 0.35f;  // (how much of the lean is left when it's against the way: the weight itself does the rest)
+		constexpr float kOwnStep = 0.36f; // (how far along itself a foot is moved to stand on the step the actor is on)
 		constexpr float kShort = 0.02f;  // (yalms from its place at which a step is over)
 		constexpr float kRunPace = 5.0f; // (the game's run, yalms a second: someone first seen in one, till their own is known)
-		constexpr float kFollow = 12.0f, kBehind = 0.4f, kDriftMost = 0.5f;
+		constexpr float kFollow = 14.0f, kBehind = 0.4f, kDriftMost = 0.5f;
 		// Standing, a foot steps round after the body once the turn is over and it was put down more than kTurnedRest ago,
 		// in a long turn every kTurnedMost; one that's hardly out of its place doesn't
 		constexpr float kTurnedRest = 20.0f * kDeg, kTurnedMost = 50.0f * kDeg, kTurnedOff = 0.04f;
@@ -293,6 +295,8 @@ namespace hifi::motion
 			steps t;
 			v3 ahead;          // from the body to where it'll come to rest: the actor's place
 			bool resting = false; // it's coming to rest (or there): the feet go where they'll stand
+			bool has_own = false; // the actor stands on a level floor, own high
+			float own = 0;
 			float yaw;         // as eased
 			v3 root, vel, fwd, side, push;
 			quat tilt;
@@ -331,14 +335,33 @@ namespace hifi::motion
 				const v3 raw = (vel - trail) * 0.2f;
 				s.calm += ((going ? 1.0f : kLeanStop) - s.calm) * (1.0f - std::exp(-dt * 20.0f));
 				push = v3(pull(s.lean[0], raw.x, 15.0f, t), 0, pull(s.lean[1], raw.z, 15.0f, t)) * (1.15f * s.calm);
-				const float m = std::min(1.0f, len(push)) * std::clamp(in.body, 0.0f, 1.0f);
+				const bool braking = o.weight && dot(push, trail) < 0.0f;
+				const float m = std::min(1.0f, len(push)) * std::clamp(in.body, 0.0f, 1.0f) * (braking ? kBrake : 1.0f);
 				if (!o.body || m <= 1e-3f)
 					return;
 				const v3 dir = unit(push);
 				tilt = axis(unit(cross(kUp, dir)), m * kLeanMost);
 				tilted = true;
 				r.turn(kTorso, tilt);
-				r.move(kHips, (dir * -1.0f + kUp * -1.0f) * (0.05f * m * z));
+				// (braking, the hips only sink: pushed forward under a chest that leans back they thrust)
+				r.move(kHips, (dir * (braking ? 0.0f : -1.0f) + kUp * -1.0f) * (0.05f * m * z));
+			}
+
+			// Whether the floor there is another step than the actor's: flat both, and not as high
+			bool astray(v3 p) const
+			{
+				float up = 0;
+				v3 n;
+				p.y = -own;
+				return has_own && floor_at(in.ground, p, up, n) && n.y < -0.9994f && std::fabs(up - own) > kStepEdge * z;
+			}
+
+			// Whether a foot stands whole on the actor's step there; barely: its ankle and toes do, a big foot on a narrow step
+			bool fits(const v3 &at, const v3 &toe, bool barely = false) const
+			{
+				const float flat = std::hypot(toe.x, toe.z), reach = std::max(flat, len(toe) * 0.93f); // (as long as it'll be, flat)
+				const v3 way = flat > 1e-4f ? v3(toe.x / flat, 0, toe.z / flat) : v3();
+				return !astray(at) && !astray(at + way * (barely ? 0.0f : -0.05f * z)) && !astray(at + way * std::max(0.05f * z, reach * (barely ? 1.0f : 1.3f)));
 			}
 
 			// A foot placed across a stair's edge: moved along itself to where heel and toe are on one step
@@ -355,6 +378,19 @@ namespace hifi::motion
 					h.y = f.y = root.y;
 					return floor_at(in.ground, h, a, na) && floor_at(in.ground, f, b, nb) && (std::fabs(a - b) < kStepEdge * z || na.y > -0.9994f || nb.y > -0.9994f);
 				};
+				// (coming to rest: the step the actor itself stands on, when a foot fits there. The nearest may be the one below, and
+				// the whole body would sink after it)
+				if (resting && has_own)
+				{
+					for (const bool barely : { false, true })
+						for (int k = 0; k <= 18; ++k)
+							for (const float d : { float(k) / 18.0f * kOwnStep * z, float(-k) / 18.0f * kOwnStep * z })
+								if (fits(at + way * d, toe, barely))
+								{
+									at = at + way * d;
+									return;
+								}
+				}
 				if (even(0))
 					return;
 				for (int k = 1; k <= 15; ++k)
@@ -500,10 +536,12 @@ namespace hifi::motion
 				{
 					state::planted_foot &f = s.foot[i];
 					goal &w = g[i];
+					// (the foot as it'll stand, not as the run still has it)
+					const v3 foot = resting && f.has_home ? turned(v3(f.stood), to_yaw) : w.toe;
 					w.lift = std::clamp((root.y - want_toe[i].y - toe_down) / (0.06f * z), 0.0f, 1.0f) * legs;
 					w.at = w.ankle0 + way * (dot(w.ankle0 - root, way) * s.stride * moving);
 					if (moving <= 1e-3f && in.swing <= 0.0f)
-						turned(w.ankle0 - root, from_yaw).to(f.home), f.has_home = true;
+						turned(w.ankle0 - root, from_yaw).to(f.home), turned(w.toe, from_yaw).to(f.stood), f.has_home = true;
 					bool planted = w.lift < 0.5f;
 					v3 off(f.off), off_v(f.off_v), lock(f.lock);
 					// (the body still coming, the feet land where it'll stand, and it comes over them)
@@ -523,7 +561,7 @@ namespace hifi::motion
 							d.y = 0;
 							far = len(d);
 						}
-						f.stay = f.planted && far < kStopStay * z ? 1 : 0;
+						f.stay = f.planted && far < kStopStay * z && !(resting && !fits(lock, foot, true)) ? 1 : 0;
 						if (f.planted && f.stay == 0)
 							f.step = 1.0f, f.hop = std::min(0.05f * z, far * 0.15f);
 					}
@@ -536,8 +574,8 @@ namespace hifi::motion
 					if (moving < 1.0f)
 					{
 						v3 on = w.at;
-						one_step(on, w.toe);
-						aim = (on - w.at) * smooth(0, 1, 1.0f - moving);
+						one_step(on, foot);
+						aim = (on - w.at) * (resting ? 1.0f : smooth(0, 1, 1.0f - moving));
 					}
 					slip = slip + (aim - slip) * (1.0f - std::exp(-dt * 12.0f));
 					slip.to(f.slip);
@@ -548,7 +586,7 @@ namespace hifi::motion
 						lock = w.at + off;
 						lock.y = 0;
 						const v3 here = lock;
-						one_step(lock, w.toe);
+						one_step(lock, foot);
 						give = here - lock;
 					}
 					const v3 was = off;
@@ -574,6 +612,13 @@ namespace hifi::motion
 						if (f.step <= 0.0f && (standing || (resting && s.tap)) && len(off) > kShort * z)
 							f.step = 1e-3f;
 						lock = w.at + off;
+						// (landed: onto one step of a stair for good, eased over the next frames)
+						if (f.step <= 0.0f && resting)
+						{
+							const v3 here = lock;
+							one_step(lock, foot);
+							give = give + here - lock;
+						}
 					}
 					if (planted && f.step <= 0.0f && dt > 1e-6f)
 					{
@@ -628,6 +673,9 @@ namespace hifi::motion
 					f.height = hop;
 					w.at.y = -(f.ground + root.y - w.ankle0.y + hop);
 					hs[i] = f.ground - rootH;
+					// (coming to rest with the foot bound for the actor's step: the body goes to that height at once)
+					if (resting && has_own && !astray(w.ankle0 + ahead + aim))
+						hs[i] = own - rootH;
 					floor[i] = f.ground;
 					off.to(f.off), off_v.to(f.off_v), lock.to(f.lock);
 				}
@@ -657,8 +705,13 @@ namespace hifi::motion
 					if (drop > 0.0f)
 						hips = std::min(hips, hips + (std::max(lo, -drop) - hips) * (1.0f - g[i].lift) * steep * front);
 				}
+				if (resting)
+					quick = std::max(quick, 16.0f);
 				const float dy = pull(s.hips, std::clamp(hips, kHipsDown * z, kHipsUp * z), quick, t);
 				r.move(kHips, kUp * (dy * share));
+				// (the feet moved onto its step, the body stands over them)
+				if (resting)
+					r.move(kHips, (v3(s.foot[0].slip) + v3(s.foot[1].slip)) * (0.5f * share));
 
 				for (int i = 0; i < 2; ++i)
 				{
@@ -1034,6 +1087,7 @@ namespace hifi::motion
 		s.paced = in.paced;
 		const float root_was = s.root[1], place_was[2] = { s.root[0], s.root[2] };
 		v3 to_rest;
+		const bool resting = o.weight && (in.walks == 0 || (in.walks < 0 && std::hypot(in.velocity[0], in.velocity[2]) < 0.05f));
 		std::memcpy(s.root, in.root, sizeof(s.root));
 
 		// (legs shrunk to nothing have no feet to plant; the body's size from the torso then)
@@ -1053,7 +1107,7 @@ namespace hifi::motion
 			const bool on = o.feet && lifted.feet && in.ground != nullptr && floor_at(in.ground, v3(in.root), floor_y, normal) && std::fabs(floor_y + in.root[1]) < kRideFloor;
 			s.on_floor = on ? s.on_floor + dt : 0.0f;
 			if (on && (begun || s.on_floor > kRideAfter))
-				to = ride_of(in, s.has_way ? v3(s.way) : turned(v3(1, 0, 0), axis(kY, in.yaw)));
+				to = resting ? 0.0f : ride_of(in, s.has_way ? v3(s.way) : turned(v3(1, 0, 0), axis(kY, in.yaw)));
 			// (the body goes to its new height no faster than up a slope of 45 degrees, however the root jumps or the way
 			// turns; off the floor, on a lift or in the air, it goes with the root)
 			if (on && !begun)
@@ -1112,7 +1166,12 @@ namespace hifi::motion
 
 		solve w(s, lifted, o, r, z);
 		w.ahead = v3(to_rest.x, 0, to_rest.z);
-		w.resting = o.weight && (in.walks == 0 || (in.walks < 0 && std::hypot(in.velocity[0], in.velocity[2]) < 0.05f));
+		w.resting = resting;
+		if (resting && in.ground != nullptr)
+		{
+			v3 m;
+			w.has_own = floor_at(in.ground, v3(in.root), w.own, m) && m.y < -0.9994f && std::fabs(w.own + in.root[1]) < kGroundApart;
+		}
 		w.ease_turn();
 		w.keep_feet();
 		w.lean();

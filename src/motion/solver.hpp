@@ -77,6 +77,7 @@ namespace hifi::motion
 			int8_t stay; // -1: not stopping; else whether it stays where it is
 			float yaw;   // which way the body faced when it was put down
 			float put[3]; // home, then
+			float stood[3]; // its toe from its ankle, standing (as home: the body facing along x)
 		} foot[2];
 		float feet_share, stride; // (feet_share below 0: not begun)
 		float moved, tread;       // (moving, the frame before; how long it has run without getting anywhere)

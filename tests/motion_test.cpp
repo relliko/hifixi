@@ -20,6 +20,7 @@
 #include <memory>
 #include <string>
 #include <vector>
+#include <functional>
 #include "full_speed.hpp"
 
 namespace mo = hifi::motion;
@@ -1150,6 +1151,128 @@ namespace
 		}
 	}
 
+	// What Alex saw in the game with the body's weight (2026-12-31): stopped on stairs she stood a step too high for a third of a
+	// second and then sank; her hips went forward in a stop ("like a hip thrust"); in circles she was drawn off her way
+	void test_feel()
+	{
+		for (const want_body &w : kBodies)
+		{
+			mo::skeleton sk;
+			mo::body b;
+			recording stand, run;
+			if (!load_body(w.name, sk, b) || !stand.load(kRecordings + "in_" + w.name + "_look.bin") || !run.load(kRecordings + "in_" + w.name + "_run.bin"))
+				continue;
+			const float z = b.legs[0].length / 0.833885f;
+			uint32_t full = 120;
+			while (full + 200 < run.steps && run.step(full)[8] < 0.99f)
+				full++;
+			const auto placed = [](const recording &r, uint32_t i, const float root[3], float yaw) {
+				std::vector<mo::bone> p(r.pose(i), r.pose(i) + r.bones);
+				const float *v = r.step(i), about[3] = { v[1], v[2], v[3] };
+				for (mo::bone &m : p)
+				{
+					m = turned_about(m, about, yaw - v[4]);
+					for (int k = 0; k < 3; ++k)
+						m.m[9 + k] += root[k] - about[k];
+				}
+				return p;
+			};
+			// a second and a half of running the way `path` goes, then a second standing: each frame's pose and result
+			const auto go = [&](const mo::surface &g, uint32_t phase, int runs_for, int frames, const std::function<void(int, float *, float &)> &path, const std::function<void(int, const std::vector<mo::bone> &, const std::vector<mo::bone> &, const float *)> &see) {
+				auto s = std::make_unique<mo::state>();
+				std::memset(s.get(), 0, sizeof(*s));
+				float root[3] = {}, was[3] = {}, yaw = 0, moving = 1;
+				std::vector<mo::bone> out(stand.bones);
+				for (int f = 0; f < frames; ++f)
+				{
+					const bool runs = f < runs_for;
+					std::memcpy(was, root, 12);
+					path(std::min(f, runs_for), root, yaw);
+					moving = std::clamp(moving + (runs ? 1.0f : -1.0f) * 3.75f / 60, 0.0f, 1.0f);
+					std::vector<mo::bone> pose = placed(stand, 0, root, yaw);
+					const std::vector<mo::bone> q = placed(run, full + (phase + uint32_t(f) * 2) % 80, root, yaw);
+					for (size_t k = 0; k < pose.size(); ++k)
+						for (int c = 0; c < 12; ++c)
+							pose[k].m[c] += (q[k].m[c] - pose[k].m[c]) * moving;
+					mo::input in;
+					in.sk = &sk, in.b = &b, in.pose = pose.data(), in.ground = &g, in.yaw = yaw;
+					std::memcpy(in.root, root, 12);
+					if (runs && f > 0)
+						in.velocity[0] = (root[0] - was[0]) * 60, in.velocity[2] = (root[2] - was[2]) * 60;
+					in.paced = f > 0, in.moving = moving, in.walks = runs ? 1 : 0, in.dt = f ? 1.0 / 60 : 0.0;
+					if (!mo::adjust(*s, in, mo::options(), out.data()))
+						out = pose;
+					see(f, pose, out, root);
+				}
+			};
+			struct flat : mo::surface
+			{
+				bool at(const float *, float &y, float n[3]) const override { y = 0, n[0] = n[2] = 0, n[1] = -1; return true; }
+			} level;
+
+			// stairs, up and down, stopping all along a step
+			const tall_stairs steps;
+			double sinks = 0, low = 0, toe_off = 0;
+			int late = 0, stops = 0, bad = 0;
+			std::string which;
+			for (const int way : { 1, -1 })
+				for (float at = 2.0f; at < 2.49f; at += 0.05f)
+					for (uint32_t phase = 0; phase < 80; phase += 20)
+					{
+						double least = 9, most = -9, last = 0;
+						go(steps, phase, 90, 165, [&](int f, float *root, float &yaw) {
+							root[0] = at - float(way * (90 - f)) * 5 / 60;
+							const float k = std::clamp(std::floor((root[0] - 1.0f) / 0.5f) + 1.0f, 0.0f, 9.0f);
+							root[1] = -0.25f * k, yaw = way > 0 ? 0.0f : 3.14159265f;
+						}, [&](int f, const std::vector<mo::bone> &pose, const std::vector<mo::bone> &out, const float *) {
+							const double up = pose[1].m[10] - out[1].m[10];
+							if (f >= 90 + 21) // (0.35 s after it)
+								least = std::min(least, up), most = std::max(most, up);
+							last = up;
+							if (f == 164)
+								for (const mo::leg &l : b.legs)
+								{
+									float y = 0, n[3];
+									steps.at(&out[l.toe].m[9], y, n);
+									const double o = std::fabs(y - out[l.toe].m[10] - b.toe_height);
+									if (o > 0.08 || most - least > 0.05 * std::max(z, 0.7f))
+										which = " (" + std::string(way > 0 ? "up" : "down") + " at " + num(at, 2) + ", phase " + std::to_string(phase) + ": " + num((most - least) * 100, 0) + ", toe " + num(o * 100, 0) + ")", bad++;
+									toe_off = std::max(toe_off, o);
+								}
+						});
+						stops++, late += most - least > 0.05 * std::max(z, 0.7f);
+						sinks = std::max(sinks, most - least), low = std::max(low, -last);
+					}
+			// (one: the Elvaan man, whose feet hardly fit the step, stopped exactly on its edge shifts 7 cm once more)
+			check(late <= 1 && sinks < 0.08 && low < 0.1 * z && toe_off < 0.08, std::string(w.name) + ", stopped on stairs: " + std::to_string(late) + " of " + std::to_string(stops) + " stops with the body going up or down after a third of a second, " + num(sinks * 100, 0) + " cm at most; at rest " + num(low * 100, 0) + " cm under the step it stands on, a toe " + num(toe_off * 100, 0) + " cm off the ground; " + std::to_string(bad) + " feet" + which);
+
+			// a stop on the level: the hips not pushed out in front of the chest
+			double thrust = 0, tip = 0;
+			for (uint32_t phase = 0; phase < 80; phase += 10)
+				go(level, phase, 90, 165, [&](int f, float *root, float &) { root[0] = float(f) * 5 / 60; }, [&](int f, const std::vector<mo::bone> &pose, const std::vector<mo::bone> &out, const float *) {
+					if (f < 90)
+						return;
+					const auto ahead = [&](const std::vector<mo::bone> &p) { return double(p[1].m[9] - p[b.neck].m[9]); }; // (the hips of the neck)
+					thrust = std::max(thrust, ahead(out) - ahead(pose));
+					tip = std::max<double>(tip, angle(out[mo::kTorso], pose[mo::kTorso]));
+				});
+			check(thrust < std::max(0.03 * z, 0.015) && tip < 5, "  a stop: the hips " + num(thrust * 100, 1) + " cm further out before the neck than in the game's pose at most, the torso " + num(tip, 1) + " degrees from it");
+
+			// circles of 2 yalms: the body behind on its way, not inside it
+			double inside = 0, trails = 0;
+			go(level, 0, 360, 360, [&](int f, float *root, float &yaw) {
+				const float a = float(f) * 5 / 60 / 2;
+				root[0] = 2 * std::sin(a), root[2] = 2 * std::cos(a) - 2, yaw = a;
+			}, [&](int f, const std::vector<mo::bone> &pose, const std::vector<mo::bone> &out, const float *root) {
+				if (f < 120)
+					return;
+				const double x = root[0] + out[1].m[9] - pose[1].m[9], y = root[2] + out[1].m[11] - pose[1].m[11] + 2;
+				inside = std::max(inside, std::fabs(std::hypot(x, y) - 2)), trails = std::max(trails, std::hypot(x - root[0], y - 2 - root[2]));
+			});
+			check(inside < 0.06 && trails < 0.31, "  round in circles: " + num(inside * 100, 1) + " cm off its way at most, " + num(trails * 100, 0) + " behind");
+		}
+	}
+
 	// The pose itself taking another stance (the armed one, or a fight's): the feet step into it, one at a time, and don't
 	// stay where the last one had them
 	void test_new_stance()
@@ -1489,7 +1612,7 @@ int main(int argc, char **argv)
 	{
 		const char *name;
 		void (*run)();
-	} sections[] = { { "bodies", test_bodies }, { "feet", test_feet }, { "head", test_head_and_loose }, { "shaking", test_shaking }, { "stops", test_stops }, { "turns", test_turns }, { "taps", test_taps }, { "hillside", test_hillside }, { "parked", test_parked }, { "grip", test_grip }, { "stance", test_stance }, { "newstance", test_new_stance }, { "momentum", test_momentum },
+	} sections[] = { { "bodies", test_bodies }, { "feet", test_feet }, { "head", test_head_and_loose }, { "shaking", test_shaking }, { "stops", test_stops }, { "turns", test_turns }, { "taps", test_taps }, { "hillside", test_hillside }, { "parked", test_parked }, { "grip", test_grip }, { "stance", test_stance }, { "newstance", test_new_stance }, { "momentum", test_momentum }, { "feel", test_feel },
 		{ "steps", test_steps }, { "robust", test_robust }, { "steep", test_steep }, { "review", test_review }, { "hidden", test_hidden_bones }, { "time", test_time } };
 	for (int i = 1; i < argc; ++i)
 		if (std::none_of(std::begin(sections), std::end(sections), [&](const auto &s) { return std::string(s.name) == argv[i]; }))
