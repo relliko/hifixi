@@ -1038,6 +1038,69 @@ namespace
 		(void)game;
 	}
 
+	// The game's two functions for a weapon's sound, stood in for where they are in its code: called as they want to be
+	struct
+	{
+		uintptr_t actor = 0;
+		uint32_t type = 0, name = 0, number = 0;
+		int32_t index = 0, pan = 0, volume = 0;
+		int found = 0, played = 0;
+	} asked;
+	uint32_t sound_resource[16], sound_handle;
+	uint32_t *__fastcall find_own(uintptr_t actor, uintptr_t, uint32_t *out, uint32_t type, uint32_t name, int32_t index, uint32_t, uint32_t)
+	{
+		asked.actor = actor, asked.type = type, asked.name = name, asked.index = index, asked.found++;
+		*out = uint32_t(uintptr_t(&sound_handle));
+		return out;
+	}
+	void __cdecl play_sound(const void *what, int32_t pan, int32_t volume)
+	{
+		asked.pan = pan, asked.volume = volume, asked.played++;
+		std::memcpy(&asked.number, static_cast<const uint8_t *>(what) + 8, 4);
+	}
+	void test_sound()
+	{
+		const uintptr_t find_at = hifi::game::find("83EC24538BD955568B8BE407000057C744241400000000E8"), play_at = hifi::game::find("A1????????83EC1085C074528B44241885C07D0AC744241800000000EB0D");
+		check(find_at != 0 && play_at != 0, "the game's own sound functions found");
+		if (find_at == 0 || play_at == 0)
+			return;
+		uint8_t kept[2][5];
+		const uintptr_t at[2] = { find_at, play_at }, to[2] = { uintptr_t(&find_own), uintptr_t(&play_sound) };
+		DWORD was[2];
+		for (int i = 0; i < 2; ++i)
+		{
+			VirtualProtect(reinterpret_cast<void *>(at[i]), 5, PAGE_EXECUTE_READWRITE, &was[i]);
+			std::memcpy(kept[i], reinterpret_cast<void *>(at[i]), 5);
+		}
+		std::memset(sound_resource, 0, sizeof(sound_resource));
+		std::memcpy(&sound_resource[12], "SeSep  ", 8);
+		sound_resource[14] = 6066;
+		sound_handle = uint32_t(uintptr_t(sound_resource));
+		const float root[3] = { 0, 0, 0 };
+		mf::test::play_sound(0x1234, "sinr", root); // (looked for before the code is changed)
+		for (int i = 0; i < 2; ++i)
+		{
+			uint8_t jump[5] = { 0xE9 };
+			const uint32_t rel = uint32_t(to[i] - at[i] - 5);
+			std::memcpy(jump + 1, &rel, 4);
+			std::memcpy(reinterpret_cast<void *>(at[i]), jump, 5);
+		}
+		asked = {};
+		mf::test::play_sound(0x1234, "sotr", root);
+		check(asked.found == 1 && asked.played == 1 && asked.actor == 0x1234 && asked.type == 0x3D && std::memcmp(&asked.name, "sotr", 4) == 0 && asked.index == -1 &&
+				asked.number == 6066 && asked.pan == 64 && asked.volume == 127, "  the weapon's own sound asked for by name and played by its number");
+		sound_handle = 0;
+		mf::test::play_sound(0x1234, "sotr", root);
+		sound_resource[12] = 0, sound_handle = uint32_t(uintptr_t(sound_resource));
+		mf::test::play_sound(0x1234, "sotr", root);
+		check(asked.found == 3 && asked.played == 1, "  none, or something else there: nothing played");
+		for (int i = 0; i < 2; ++i)
+		{
+			std::memcpy(reinterpret_cast<void *>(at[i]), kept[i], 5);
+			VirtualProtect(reinterpret_cast<void *>(at[i]), 5, was[i], &was[i]);
+		}
+	}
+
 	// Carried drawn, she stands and walks as in a fight: the poses against the game's motions (build\motion\stance_mithra.bin,
 	// tests\stance_oracle.py)
 	void test_armed()
@@ -1112,6 +1175,9 @@ namespace
 				last = a.out;
 			}
 		};
+		static std::vector<std::string> heard;
+		heard.clear();
+		mf::test::set_sound([](const char n[4], int volume) { heard.push_back(std::string(n, 4) + (volume > 0 && volume <= 127 ? "" : " at no volume")); });
 		double jump = 0;
 		int taken = 0;
 		bool first = false, final = false;
@@ -1167,6 +1233,7 @@ namespace
 		change(0.6, jump, taken, first, final);
 		change(0.9, jump2, taken2, first2, last2);
 		check(first && !last2 && std::max(jump, jump2) < 0.12 && !draw() && a.same(), "put away: from the hand, back at the hip after " + num(double(taken > 0 ? taken : 36 + taken2) / 60, 2) + " s, " + num(std::max(jump, jump2) * 100, 0) + " cm in a frame at most, then the bones as they were");
+		check(heard == std::vector<std::string> { "sinr", "sotr" }, "  heard once each: " + (heard.empty() ? "nothing" : heard.front() + ", " + heard.back()) + " (" + std::to_string(heard.size()) + ")");
 		// a weapon the motions don't carry (worn at 0x71, "in 1" and "out1"): into the hand and out of it where the game has it
 		a.a[0x87E] = 0x71, a.a[0x87C] = 1;
 		const uint32_t other = uint32_t(mithra.sk.slot[0x71]);
@@ -1191,6 +1258,7 @@ namespace
 		check(!draw() && a.same(), "  nobody's: nothing");
 		mf::set_weapon(false);
 		mf::set_on(false);
+		mf::test::set_sound(nullptr);
 	}
 
 	// The hand's move, for the weapon trails: the game's hand moved by it is the drawn hand
@@ -1283,6 +1351,7 @@ int main()
 	test_others_stop();
 	test_states();
 	test_weapon();
+	test_sound();
 	test_armed();
 	test_hand();
 	test_zones();

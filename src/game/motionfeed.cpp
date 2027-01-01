@@ -124,6 +124,7 @@ namespace hifi::game::motionfeed
 			bool out = false;                          // it's out, or was before this change began
 			const mo::change *change = nullptr;        // (in `set`; the last one's while it fades)
 			bool putting = false;                      // it's putting away that's shown
+			bool sounded = false;                      // its sound is played, or past
 			float done = 0, share = 0, waited = 0;     // how far along, how much of it is shown, seconds waited for the set
 
 			// Another weapon's: read once this one's has faded out
@@ -169,6 +170,61 @@ namespace hifi::game::motionfeed
 			}
 		};
 		stance g_stance;
+
+		// The sounds of drawing and putting away: the game's own, from what you wear, played by the game at its own volume.
+		// Two of its functions (both dumps): one finds a resource of the actor's by type and name (0CE480: thiscall, its handle
+		// into out), the other plays a sound by what a 3D chunk holds ("SeSep", the sound's number at +8; 0382C0: cdecl, pan 0
+		// to 127, volume 0 to 127; nothing while the sound is off). Not found: no sound
+		constexpr const char *kFindOwn = "83EC24538BD955568B8BE407000057C744241400000000E8";
+		constexpr const char *kPlaySound = "A1????????83EC1085C074528B44241885C07D0AC744241800000000EB0D";
+		struct sounds
+		{
+			bool looked = false;
+			uintptr_t find_own = 0, play = 0;
+			test::sound_fn instead = nullptr;
+		};
+		sounds g_sounds;
+		bool play_own(uintptr_t actor, const char *what, int volume)
+		{
+			using find_fn = uint32_t *(__fastcall *)(uintptr_t, uintptr_t, uint32_t *, uint32_t, uint32_t, int32_t, uint32_t, uint32_t);
+			using play_fn = void(__cdecl *)(const void *, int32_t, int32_t);
+			__try
+			{
+				uint32_t is = 0, handle = 0;
+				std::memcpy(&is, what, 4);
+				reinterpret_cast<find_fn>(g_sounds.find_own)(actor, 0, &handle, 0x3D, is, -1, 0, 0);
+				const uintptr_t resource = handle != 0 ? *reinterpret_cast<const uint32_t *>(uintptr_t(handle)) : 0;
+				if (resource == 0 || std::memcmp(reinterpret_cast<const void *>(resource + 0x30), "SeSep", 5) != 0)
+					return false;
+				static uint32_t payload[8]; // (the number alone is read, but the weapon may be changed before it is)
+				std::memcpy(payload, reinterpret_cast<const void *>(resource + 0x30), 12);
+				reinterpret_cast<play_fn>(g_sounds.play)(payload, 64, volume);
+				return true;
+			}
+			__except (EXCEPTION_EXECUTE_HANDLER)
+			{
+				return false;
+			}
+		}
+		// (quieter with the camera's distance, as the game's: all of it to 3 yalms, none at 30)
+		void sound_of(uintptr_t actor, const char *what, const float *root)
+		{
+			float far_ = 0;
+			if (g.camera)
+				far_ = std::sqrt((root[0] - g.eye[0]) * (root[0] - g.eye[0]) + (root[1] - g.eye[1]) * (root[1] - g.eye[1]) * 9.0f + (root[2] - g.eye[2]) * (root[2] - g.eye[2]));
+			const int volume = int(127.0f * std::clamp(1.0f - (far_ - 3.0f) / 27.0f, 0.0f, 1.0f));
+			if (what[0] == 0 || volume <= 0)
+				return;
+			if (g_sounds.instead != nullptr)
+			{
+				g_sounds.instead(what, volume);
+				return;
+			}
+			if (!g_sounds.looked)
+				g_sounds.looked = true, g_sounds.find_own = find(kFindOwn), g_sounds.play = find(kPlaySound);
+			if (g_sounds.find_own != 0 && g_sounds.play != 0)
+				play_own(actor, what, volume);
+		}
 
 		double seconds()
 		{
@@ -750,7 +806,7 @@ namespace hifi::game::motionfeed
 			const mo::change *const c = set ? &(g.weapon ? s.set->draw : s.set->sheathe)[n] : nullptr;
 			s.waited += step;
 			if (c != nullptr && *c && plain)
-				s.doing = g.weapon ? stance::drawing : stance::putting_away, s.change = c, s.done = 0.0f, s.waited = 0.0f;
+				s.doing = g.weapon ? stance::drawing : stance::putting_away, s.change = c, s.done = 0.0f, s.waited = 0.0f, s.sounded = false;
 			else if (set || file == 0 || !plain || s.waited > kWaitForSet)
 				s.out = g.weapon, s.waited = 0.0f;
 		}
@@ -759,7 +815,7 @@ namespace hifi::game::motionfeed
 			const int n = w.change >= 0 && w.change < mo::kChanges ? w.change : 0;
 			const mo::change *const c = set ? &(g.weapon ? s.set->draw : s.set->sheathe)[n] : nullptr;
 			if (c != nullptr && *c)
-				s.doing = g.weapon ? stance::drawing : stance::putting_away, s.change = c, s.done = 1.0f - s.done;
+				s.doing = g.weapon ? stance::drawing : stance::putting_away, s.change = c, s.done = 1.0f - s.done, s.sounded = s.done > c->taken;
 		}
 		if (!set)
 			s.change = nullptr, s.share = 0.0f;
@@ -771,6 +827,8 @@ namespace hifi::game::motionfeed
 			{
 				s.share = ease(s.share, 1.0f, step / kChangeIn);
 				s.done += step / s.change->seconds;
+				if (!s.sounded && s.done >= s.change->taken)
+					s.sounded = true, sound_of(actor, s.change->sound, root + 12);
 				if (s.done >= 1.0f)
 					s.done = 1.0f, s.out = s.doing == stance::drawing, s.doing = stance::nothing;
 			}
@@ -942,5 +1000,7 @@ namespace hifi::game::motionfeed
 		float stance() { return g_stance.amount; }
 		float change_share() { return g_stance.share; }
 		float change_done() { return g_stance.done; }
+		void set_sound(sound_fn f) { g_sounds.instead = f; }
+		void play_sound(uintptr_t actor, const char *what, const float *root) { sound_of(actor, what, root); }
 	}
 }

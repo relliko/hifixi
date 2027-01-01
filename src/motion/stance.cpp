@@ -259,6 +259,8 @@ namespace hifi::motion
 								if ((v & 0xFF) == 0x57 && lasts > 0)
 								{
 									got.taken = std::clamp(float(after) / float(lasts), 0.1f, 0.9f);
+									if (long_ >= 12 && q + 12 <= c.size)
+										std::memcpy(got.sound, c.body + q + 8, 4);
 									break;
 								}
 								if (long_ >= 8)

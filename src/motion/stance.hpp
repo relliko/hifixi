@@ -30,6 +30,7 @@ namespace hifi::motion
 		clip legs, body;
 		float seconds = 0.0f;
 		float taken = 0.5f; // (how far along the hand takes the weapon, or lets go of it: where the game plays its sound)
+		char sound[4] = {};  // (that sound, which the weapon's own file has: "sinr", "sotr"; 0: none)
 		explicit operator bool() const { return bool(legs) && bool(body) && seconds > 0.0f; }
 	};
 	constexpr int kChanges = 3; // (which of them goes with the weapon: its item's info byte 4)

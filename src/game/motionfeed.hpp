@@ -68,6 +68,10 @@ namespace hifi::game::motionfeed
 		float stance(); // (0..1: how much of it is shown)
 		float change_share(); // (the same of the drawing or putting away)
 		float change_done();  // (0..1: how far along that is)
+		// Called in place of the game for a sound drawing or putting away makes (its name, 0..127)
+		using sound_fn = void (*)(const char name[4], int volume);
+		void set_sound(sound_fn f);
+		void play_sound(uintptr_t actor, const char *name, const float *root);
 		using apply_fn = bool (*)(chars::bone *bones, uint32_t count);
 		void set_apply(apply_fn f);
 	}
