@@ -97,6 +97,11 @@ If anything is missing or a number isn't finite, the character is drawn exactly 
   Close to an edge (7 cm) and not square to it, a foot moved along itself can't always get there: it went to the step below
   and the body hovered, then sank (Alex, 2026-12-31: "the annoying float and drop"). The whole stance moves onto the step
   then, both feet and the body, the shortest way (21 cm at most for the Mithra, up to 44 for others; a wide stance is drawn in).
+- **The game stands her at the next step's height early** (Alex, 2026-12-31: going up she "hovers and drops"). It moves a
+  character as a ball of half a yalm, which is on a 25 cm step as soon as it touches the edge, up to 43 cm before she's
+  over it, and a stop leaves it so. All of the motion is worked out from the step that's under her (`perch_of`), so the
+  name over her head can stand a step higher than she does. On Lower Jeuno's stairs 140 of 785 stops hovered, 9 settle a
+  few cm now. Tests must place the root as the ball is, not on the floor under it.
 - The hips trail a little and drop up to 5 cm at the hardest push.
 - The body's turn is eased. **To check in game first:** how fast the game itself turns a character. The demo used
   720 degrees a second on both sides, which was a guess. If the game already eases it, this part is left out.
@@ -146,7 +151,9 @@ ground and 34 on a hill. After the correction whatever the game had on a grip go
 **`/hifi weapon` (Alex, 2026-12-31)** carries yours drawn while you aren't fighting. It does what the game's own rule does
 (actor +0x87E and +0x888: what the items in each hand hang from), in HiFi XI's copy of your bones only. Nothing of the
 game's is written, so there's no battle music, nobody else sees it, and engaging plays the game's drawing with its lock.
-Sitting, resting, fishing, riding and emotes are left as the game has them. It's off again at the next start.
+Sitting, resting, fishing, riding and emotes are left as the game has them. What neither hand holds stays put
+away as it was before: the armed motions have a crossbow whole again a little under the ground, and it came up through it
+at each stride. It's off again at the next start.
 
 **With it she stands and moves as in a fight** (Alex, 2026-12-31; `src/motion/stance`). The motions are the game's, out of
 the player's own files: a race has a set for each weapon type (actor +0x87B), and others for a weapon in each hand

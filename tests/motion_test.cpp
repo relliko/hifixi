@@ -972,7 +972,7 @@ namespace
 			check(head[0] == sk.bones && f.size() == 8 + each * head[1], std::string(w.name) + ": " + std::to_string(head[1]) + " poses to match");
 			const auto size_of = [](const mo::bone &m) { return std::hypot(m.m[0], m.m[1], m.m[2]); };
 			double off = 0, turn = 0, moved = 0, half = 0, none = 0, sizes = 0;
-			int sets = 0, wrong = 0;
+			int sets = 0, wrong = 0, given_back = 0, shown = 0, kept_held = 0;
 			uint32_t loaded = 0;
 			mo::armed_set set;
 			std::vector<bool> limb(sk.bones);
@@ -1016,6 +1016,25 @@ namespace
 				for (uint32_t i = 0; i < sk.bones; ++i)
 					if (std::fabs(want[i].m[9]) + std::fabs(want[i].m[10]) + std::fabs(want[i].m[11]) < 50) // (some are parked 100,000 yalms off)
 						off = std::max<double>(off, apart(out[i], goal[i])), turn = std::max<double>(turn, size_of(goal[i]) > 1e-4f ? angle(out[i], goal[i]) : 0.0f), sizes = std::max<double>(sizes, std::fabs(size_of(out[i]) - size_of(goal[i]))), moved = std::max<double>(moved, apart(game[i], goal[i]));
+				// what the unarmed pose has shrunk to nothing, a crossbow nobody holds: the armed run has it whole a little under
+				// the ground, where it showed (Alex, 2026-12-31). Put away it stays; what a hand holds is as it was
+				{
+					const int held = int(mo::kItemFirst);
+					std::vector<mo::bone> shrunk = game;
+					for (uint32_t i = 1; i < sk.bones; ++i)
+						for (uint32_t s_ = mo::kItemFirst; s_ <= mo::kItemLast; ++s_)
+							if (int(i) == sk.slot[s_])
+								std::fill_n(shrunk[i].m, 9, 0.0f);
+					const uint32_t away = mo::put_away(sk, shrunk.data(), root[13], held, -1);
+					mo::arm(sk, set, how, root, shrunk.data());
+					const std::vector<mo::bone> armed = shrunk;
+					mo::hide(sk, away, shrunk.data());
+					for (uint32_t s_ = mo::kItemFirst; s_ <= mo::kItemLast; ++s_)
+						if (const int i = sk.slot[s_]; i > 0 && i != sk.slot[held])
+							given_back += size_of(armed[i]) > 0.01f, shown += size_of(shrunk[i]) > 1e-6f;
+					const int h = sk.slot[held];
+					kept_held += h > 0 && std::memcmp(&armed[h], &shrunk[h], sizeof(mo::bone)) != 0;
+				}
 				// none of it: untouched, bit for bit; half of it: a body still, between the two
 				how.amount = 0;
 				out = game;
@@ -1035,6 +1054,7 @@ namespace
 				const float hand = apart(out[sk.slot[0x7F]], game[sk.slot[0x7F]]) + apart(out[sk.slot[0x7F]], goal[sk.slot[0x7F]]);
 				wrong += hand > 3 * apart(game[sk.slot[0x7F]], goal[sk.slot[0x7F]]) + 0.05f;
 			}
+			check(shown == 0 && kept_held == 0 && given_back > 0, std::string(w.name) + ": what nobody holds stays put away: the armed motions give " + std::to_string(given_back) + " of them back, " + std::to_string(shown) + " still shown; " + std::to_string(kept_held) + " held ones changed");
 			check(sets == 3 && off < 0.001 && sizes < 0.001 && turn < 0.2 && moved > 0.1, "  standing, walking, running with a sword, a big one and two: " + num(off * 1000, 2) + " mm and " + num(turn, 2) + " degrees from the game's at most (" + num(moved * 100, 0) + " cm from unarmed)");
 			check(none == 0 && half < 0.02 && wrong == 0, "  none of it: untouched; half of it: every bone its length (" + num(half * 1000, 1) + " mm)");
 			check(mo::armed_file(b, -1, false) == 0 && mo::armed_file(b, 14, false) == 0 && mo::armed_file(b, 99, true) == 0, "  no weapon, a type the game hasn't: no set");
@@ -1275,6 +1295,38 @@ namespace
 							sunk = rest, worst = std::string(way > 0 ? "up" : "down") + " at " + num(at, 2) + ", turned " + num(turn, 1);
 					}
 			check(low_ones == 0 && moved < 0.5 * z && apart > std::min(0.5 * apart_game, 0.2 * z), "  by a step's edge, at an angle: " + std::to_string(low_ones) + " of " + std::to_string(tries) + " stops end a step down, " + num(sunk * 100, 0) + " cm at most (" + worst + "); the body " + num(moved * 100, 0) + " cm from its place at most, the feet " + num(apart * 100, 0) + " apart at least (the game's " + num(apart_game * 100, 0) + ")");
+
+			// The game moves a character as a ball of half a yalm: on stairs it's at the next step's height up to 43 cm before it's
+			// over it, and a stop leaves it so. Drawn there she hovered, then sank (Alex, 2026-12-31, going up, in the game)
+			double hover = 0, off = 0, jolt = 0;
+			int hovers = 0, stood = 0;
+			std::string where;
+			for (const int way : { 1, -1 })
+				for (const float turn : { 0.0f, 0.7f })
+					for (float at = 2.02f; at < 2.5f; at += 0.04f)
+					{
+						std::vector<double> over;
+						const uint32_t phase = uint32_t(stood * 20) % 80;
+						go(steps, phase, 60, 125, [&](int f, float *root, float &yaw) {
+							root[0] = at - float(way * (60 - f)) * 5 / 60 * std::cos(turn);
+							root[2] = -float(60 - f) * 5 / 60 * std::sin(turn);
+							root[1] = -0.25f * std::clamp(std::floor((root[0] + 0.433f - 1.0f) / 0.5f) + 1.0f, 0.0f, 9.0f);
+							yaw = way > 0 ? -turn : 3.14159265f + turn;
+						}, [&](int, const std::vector<mo::bone> &pose, const std::vector<mo::bone> &out, const float *root) {
+							// (the body over the floor under it, less what the pose has it over the root)
+							over.push_back(-0.25 * std::clamp(std::floor((root[0] - 1.0f) / 0.5f) + 1.0f, 0.0f, 9.0f) - out[1].m[10] + pose[1].m[10] - root[1]);
+						});
+						double most = -9; // (from a fifth of a second on: stopped just past an edge going down, she comes down the rest of it)
+						for (size_t f = 60 + 12; f < over.size(); ++f)
+							most = std::max(most, over[f]);
+						for (size_t f = 30; f < over.size(); ++f)
+							if (std::fabs(over[f] - over[f - 1]) < 0.15) // (not where the floor itself goes up a step)
+								jolt = std::max(jolt, std::fabs(over[f] - over[f - 1]));
+						stood++, hovers += most - over.back() > 0.08, off = std::max(off, std::fabs(over.back()));
+						if (most - over.back() > hover)
+							hover = most - over.back(), where = std::string(way > 0 ? "up" : "down") + " at " + num(at, 2) + ", turned " + num(turn, 1);
+					}
+			check(hovers == 0 && off < 0.08, "  placed as the game's ball is: " + std::to_string(hovers) + " of " + std::to_string(stood) + " stops hover, then sink, " + num(hover * 100, 0) + " cm at most (" + where + "); at rest " + num(off * 100, 0) + " cm off the step under it at most; " + num(jolt * 100, 0) + " cm in a frame at most");
 
 			// a stop on the level: the hips not pushed out in front of the chest
 			double thrust = 0, tip = 0;

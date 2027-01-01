@@ -740,7 +740,9 @@ namespace hifi::texpack
 		lay_out(w);
 		setup::install in;
 		const bool ready = look_at_folder(w, in);
-		ShowWindow(w.hwnd, o.yes ? SW_SHOWMINNOACTIVE : SW_SHOWNORMAL); // (a test never takes the screen)
+		// (a test, told by its own lock's name, shows no window at all: one on the taskbar looked like a pack being made again)
+		const bool test = GetEnvironmentVariableW(L"HIFIXI_TEXPACK_LOCK", nullptr, 0) != 0;
+		ShowWindow(w.hwnd, test ? SW_HIDE : o.yes ? SW_SHOWMINNOACTIVE : SW_SHOWNORMAL);
 		SetTimer(w.hwnd, kTimer, 250, nullptr);
 		if (o.yes)
 		{

@@ -235,6 +235,33 @@ namespace hifi::motion
 			return true;
 		}
 
+		// How far the game stands the root over the floor under it. It moves a character as a ball of half a yalm: up a stair
+		// the ball is on the next step as soon as it touches its edge, up to 43 cm before the root is over it, and a stop there
+		// leaves it so (docs/character-motion.md, "Stairs"). Drawn there she hovered, then sank as the feet went to the floor.
+		// 0 when nothing beside it is as high as the root: on a lift, in the air
+		constexpr float kPerchMost = 0.45f, kPerchReach = 0.46f;
+		float perch_of(const input &in, bool was)
+		{
+			float up = 0, other = 0;
+			v3 n, m;
+			const v3 root(in.root);
+			if (in.ground == nullptr || !floor_at(in.ground, root, up, n) || n.y > -0.9994f)
+				return 0;
+			const float over = -root.y - up;
+			if (over < kRideStep || over > kPerchMost)
+				return 0;
+			if (was)
+				return over; // (coming down off it: between the two)
+			for (int ring = 1; ring <= 6; ++ring)
+				for (int k = 0; k < 16; ++k)
+				{
+					const float a = float(k) * (kPi / 8.0f), d = kPerchReach * float(ring) / 6.0f;
+					if (floor_at(in.ground, root + v3(std::cos(a) * d, 0, std::sin(a) * d), other, m) && m.y < -0.9f && std::fabs(other + root.y) < 0.02f)
+						return over;
+				}
+			return 0;
+		}
+
 		// Where the body belongs against the root's own height: each stair edge near the root, ahead or behind along the way
 		// it goes, takes it half a step towards the other side at the edge itself and nothing at kRideReach, so what the
 		// root jumps there the body doesn't. Smooth ground gives nothing, whatever its slope
@@ -1090,15 +1117,19 @@ namespace hifi::motion
 		return true;
 	}
 
-	bool adjust(state &s, const input &in, const options &o, bone *out)
+	bool adjust(state &s, const input &given, const options &o, bone *out)
 	{
-		const uint32_t n = in.sk->bones;
-		std::memcpy(out, in.pose, n * sizeof(bone));
-		if (in.weight <= 0.0f || n == 0 || n > kMaxBones || in.dt < 0.0 || !sound(in))
+		const uint32_t n = given.sk->bones;
+		std::memcpy(out, given.pose, n * sizeof(bone));
+		if (given.weight <= 0.0f || n == 0 || n > kMaxBones || given.dt < 0.0 || !sound(given))
 		{
 			s.started = false;
 			return false;
 		}
+		// (stood at the height of the next step already: all of it worked out from the one under it)
+		input in = given;
+		const float perch = o.feet && in.feet ? perch_of(in, s.started && s.perch > 0.0f && in.dt <= kLongGap) : 0.0f;
+		in.root[1] += perch;
 		rig r(*in.sk, *in.b);
 		for (uint32_t i = 0; i < n; ++i)
 		{
@@ -1122,6 +1153,7 @@ namespace hifi::motion
 			}
 			r.R[i] = none ? r.R[r.sk.parent[i]] : from_rows(rows);
 			r.P[i] = v3(&in.pose[i].m[9]);
+			r.P[i].y += perch;
 			r.last[i] = uint8_t(i);
 		}
 		for (uint32_t i = n - 1; i > 0; --i)
@@ -1166,7 +1198,7 @@ namespace hifi::motion
 			const bool on = o.feet && lifted.feet && in.ground != nullptr && floor_at(in.ground, v3(in.root), floor_y, normal) && std::fabs(floor_y + in.root[1]) < kRideFloor;
 			s.on_floor = on ? s.on_floor + dt : 0.0f;
 			if (on && (begun || s.on_floor > kRideAfter))
-				to = resting ? 0.0f : ride_of(in, s.has_way ? v3(s.way) : turned(v3(1, 0, 0), axis(kY, in.yaw)));
+				to = resting || (in.paced && speed < 0.05f) ? 0.0f : ride_of(in, s.has_way ? v3(s.way) : turned(v3(1, 0, 0), axis(kY, in.yaw)));
 			// (the body goes to its new height no faster than up a slope of 45 degrees, however the root jumps or the way
 			// turns; off the floor, on a lift or in the air, it goes with the root)
 			if (on && !begun)
@@ -1175,7 +1207,11 @@ namespace hifi::motion
 				to = std::fabs(body - to) < kRideMost ? body + std::clamp(to - body, -most, most) : to;
 			}
 			else if (!begun)
-				to = s.ride + (to - s.ride) * (1.0f - std::exp(-dt * 12.0f));
+			{
+				const float from = s.ride + perch - s.perch; // (where it was, whichever step it's reckoned from)
+				to = from + (to - from) * (1.0f - std::exp(-dt * 12.0f));
+			}
+			s.perch = perch;
 			s.ride = to;
 			lifted.root[1] -= s.ride;
 			for (uint32_t i = 0; i < n; ++i)
@@ -1255,7 +1291,7 @@ namespace hifi::motion
 			const uint32_t p = in.sk->parent[i];
 			item[i] = item[i] || (i > kTorso && item[p]); // (the Elvaan man's hang from the hips)
 			body[i] = !item[i] && (body[i] || i <= kTorso || (p > kTorso && body[p]) || !r.under(i, kTorso));
-			whole[i] = body[i] ? 1.0f : 1.0f - smooth(kPutAway, kPutAwayAll, in.pose[i].m[10] - in.root[1]);
+			whole[i] = body[i] ? 1.0f : 1.0f - smooth(kPutAway, kPutAwayAll, in.pose[i].m[10] - given.root[1]);
 		}
 
 		const float weight = std::min(1.0f, in.weight);

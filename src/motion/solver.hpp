@@ -87,6 +87,7 @@ namespace hifi::motion
 		float went;               // (how long it has been moving)
 		bool posed;               // (the pose's own feet are where they were the frame before)
 		bool tap;                 // (its last stop was from a step or two)
+		float perch; // (stood by the game at the height of a step beside it: how far over the one under it, where it's drawn)
 		float ride, on_floor; // (the body off the game's height, on steps; how long the root has stood on the floor)
 		float drift[2], pace[2], hill[2]; // (the body drawn off the actor's place, x and z, and its own speed; the slope it stands on)
 		bool resting;                     // (coming to rest, the frame before)
