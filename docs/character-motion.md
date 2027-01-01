@@ -86,6 +86,11 @@ If anything is missing or a number isn't finite, the character is drawn exactly 
 ### Body
 
 - Lean into a change of speed, up to 15 degrees, 40% as strong when stopping.
+- **It has weight** (Alex, 2026-12-31: the hard stop is "kind of uncanny"). The game takes an actor from 5 yalms a second to
+  none in one frame. The body drawn follows the actor's place on a spring, up to 34 cm behind it in a run, so at a stop it is
+  still coming: it slows over about 0.3 s and comes to rest where the actor stands, not past it. The feet land where
+  they'll stand and the body comes over them. Starting is eased the same way. Only what's drawn: the actor's place, the
+  camera and everything sent stay the game's. None on a mount. `options::weight` off is the demo's motion.
 - The hips trail a little and drop up to 5 cm at the hardest push.
 - The body's turn is eased. **To check in game first:** how fast the game itself turns a character. The demo used
   720 degrees a second on both sides, which was a guess. If the game already eases it, this part is left out.

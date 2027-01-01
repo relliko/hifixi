@@ -50,6 +50,7 @@ namespace hifi::motion
 	struct options
 	{
 		bool body = true, feet = true, head = true, loose = true;
+		bool weight = true; // (the body carried on when the actor stops dead, and slow to start: the demo had none)
 	};
 
 	struct spring
@@ -84,6 +85,8 @@ namespace hifi::motion
 		bool posed;               // (the pose's own feet are where they were the frame before)
 		bool tap;                 // (its last stop was from a step or two)
 		float ride, on_floor; // (the body off the game's height, on steps; how long the root has stood on the floor)
+		float drift[2], pace[2], hill[2]; // (the body drawn off the actor's place, x and z, and its own speed; the slope it stands on)
+		bool resting;                     // (coming to rest, the frame before)
 		float way[3];
 		bool has_way;
 		// the loose parts

@@ -216,7 +216,7 @@ namespace scenes
 	};
 	struct how
 	{
-		mo::options o;
+		mo::options o = { .weight = false }; // (as the demo; test_momentum has its own)
 		double hz = 120;
 		bool measured = false;
 		float scale = 1.0f, weight = 1.0f;

@@ -105,6 +105,7 @@ namespace
 			const scenes::ground g(scene);
 			how h;
 			h.o = o;
+			h.o.weight = false; // (the demo had none)
 			const played p = play(r, sk, b, &g, h);
 			float far = 0, turn = 0, tip = 0;
 			uint32_t far_at = 0, far_bone = 0, turn_at = 0, turn_bone = 0;
@@ -1049,6 +1050,106 @@ namespace
 		check(!mo::read_clip(junk.data(), junk.size(), 108, c) && !mo::read_clip(junk.data(), 5, 108, c) && !mo::read_clip(nullptr, 0, 108, c) && !mo::read_armed(junk, 108, s) && !mo::read_armed({}, 108, s), "no motion in it: none read");
 	}
 
+	// The game stops a run dead, and starts one so. The body drawn has weight: it eases to rest where the actor is, never
+	// past it, over feet that land once (Alex, 2026-12-31: "the hard stop is kind of uncanny")
+	void test_momentum()
+	{
+		for (const want_body &w : kBodies)
+		{
+			mo::skeleton sk;
+			mo::body b;
+			recording stand, run;
+			if (!load_body(w.name, sk, b) || !stand.load(kRecordings + "in_" + w.name + "_look.bin") || !run.load(kRecordings + "in_" + w.name + "_run.bin"))
+				continue;
+			struct flat : mo::surface
+			{
+				bool at(const float *, float &y, float n[3]) const override { y = 0, n[0] = n[2] = 0, n[1] = -1; return true; }
+			} ground;
+			const float z = b.legs[0].length / 0.833885f, V = 5;
+			uint32_t full = 120;
+			while (full + 200 < run.steps && run.step(full)[8] < 0.99f)
+				full++;
+			const auto placed = [](const recording &r, uint32_t i, const float root[3]) {
+				std::vector<mo::bone> p(r.pose(i), r.pose(i) + r.bones);
+				const float *v = r.step(i), about[3] = { v[1], v[2], v[3] };
+				for (mo::bone &m : p)
+				{
+					m = turned_about(m, about, -v[4]);
+					for (int k = 0; k < 3; ++k)
+						m.m[9 + k] += root[k] - about[k];
+				}
+				return p;
+			};
+			double brake = 0, start = 0, past = 0, behind = 0, rest = 0, settled = 0, slide = 0, back = 0, off = 0;
+			int steps = 0;
+			std::vector<double> ends;
+			for (const int hz : { 60, 30, 144 })
+				for (uint32_t phase = 0; phase < 80; phase += 10)
+				{
+					auto s = std::make_unique<mo::state>();
+					std::memset(s.get(), 0, sizeof(*s));
+					float root[3] = {}, moving = 0;
+					std::vector<mo::bone> out(stand.bones), was;
+					double speed_was = 0, at_was = 0;
+					int begun[2] = {};
+					bool moves[2] = {};
+					const int go = hz / 2, stop = go + int(1.5 * hz), end = stop + int(1.5 * hz);
+					std::vector<mo::bone> pose;
+					for (int f = 0; f < end; ++f)
+					{
+						const bool runs = f >= go && f < stop;
+						root[0] += runs ? V / hz : 0.0f;
+						moving = std::clamp(moving + (runs ? 1.0f : -1.0f) * 3.75f / hz, 0.0f, 1.0f);
+						pose = placed(stand, 0, root);
+						const std::vector<mo::bone> q = placed(run, full + (phase + uint32_t(f * 120 / hz)) % 80, root);
+						for (size_t k = 0; k < pose.size(); ++k)
+							for (int c = 0; c < 12; ++c)
+								pose[k].m[c] += (q[k].m[c] - pose[k].m[c]) * moving;
+						mo::input in;
+						in.sk = &sk, in.b = &b, in.pose = pose.data(), in.ground = &ground;
+						std::memcpy(in.root, root, 12);
+						in.velocity[0] = runs ? V : 0.0f;
+						in.moving = moving, in.walks = runs ? 1 : 0, in.dt = f ? 1.0 / hz : 0.0;
+						was = out;
+						if (!mo::adjust(*s, in, mo::options(), out.data()))
+							out = pose;
+						if (f == 0)
+							continue;
+						// (the animation's own sway left out: how far the body is drawn off the game's, and how fast it goes)
+						const double lag = pose[1].m[9] - out[1].m[9], speed = (root[0] - lag - at_was) * hz;
+						at_was = root[0] - lag;
+						if (hz == 60)
+						{
+							if (f >= stop)
+								brake = std::max(brake, speed_was - speed), past = std::max(past, -lag), back = std::max(back, -speed);
+							else if (f >= go)
+								start = std::max(start, speed - speed_was), behind = std::max(behind, lag);
+							if (f >= stop && std::fabs(speed) > 0.1)
+								settled = std::max(settled, double(f - stop) / hz);
+							for (int k = 0; k < 2 && f > stop; ++k)
+							{
+								begun[k] += s->foot[k].step > 0 && !moves[k];
+								// (a foot that's down doesn't slide under the body coming over it)
+								const uint32_t t = b.legs[k].toe;
+								if (s->foot[k].planted && s->foot[k].step <= 0 && moves[k] == false)
+									slide = std::max(slide, std::hypot(double(out[t].m[9] - was[t].m[9]), double(out[t].m[11] - was[t].m[11])) * hz);
+							}
+							for (int k = 0; k < 2; ++k)
+								moves[k] = s->foot[k].step > 0;
+						}
+						speed_was = speed;
+					}
+					steps = std::max({ steps, begun[0], begun[1] });
+					rest = std::max<double>(rest, std::fabs(out[1].m[9] - pose[1].m[9]));
+					for (const mo::leg &l : b.legs)
+						off = std::max<double>(off, std::hypot(out[l.ankle].m[9] - pose[l.ankle].m[9], out[l.ankle].m[11] - pose[l.ankle].m[11]) / z);
+				}
+			check(brake < 1.3 && start < 1.3, std::string(w.name) + ", a run stopped dead: the hips lose " + num(brake, 1) + " yalms a second in a 60th at most, and gain " + num(start, 1) + " starting (the game's 5.0)");
+			check(past < 0.03 && rest < 0.01 && settled < 0.5 && behind < 0.5, "  " + num(past * 100, 1) + " cm past where it stands at most, at rest " + num(rest * 100, 1) + " from it after " + num(settled, 2) + " s; " + num(behind * 100, 0) + " cm behind in the run");
+			check(steps <= 1 && off < 0.27, "  " + std::to_string(steps) + " steps a foot after it at most, a foot " + num(off * 100, 0) + " cm from the game's at rest; a foot that's down slides at " + num(slide, 2));
+		}
+	}
+
 	// The pose itself taking another stance (the armed one, or a fight's): the feet step into it, one at a time, and don't
 	// stay where the last one had them
 	void test_new_stance()
@@ -1388,7 +1489,7 @@ int main(int argc, char **argv)
 	{
 		const char *name;
 		void (*run)();
-	} sections[] = { { "bodies", test_bodies }, { "feet", test_feet }, { "head", test_head_and_loose }, { "shaking", test_shaking }, { "stops", test_stops }, { "turns", test_turns }, { "taps", test_taps }, { "hillside", test_hillside }, { "parked", test_parked }, { "grip", test_grip }, { "stance", test_stance }, { "newstance", test_new_stance },
+	} sections[] = { { "bodies", test_bodies }, { "feet", test_feet }, { "head", test_head_and_loose }, { "shaking", test_shaking }, { "stops", test_stops }, { "turns", test_turns }, { "taps", test_taps }, { "hillside", test_hillside }, { "parked", test_parked }, { "grip", test_grip }, { "stance", test_stance }, { "newstance", test_new_stance }, { "momentum", test_momentum },
 		{ "steps", test_steps }, { "robust", test_robust }, { "steep", test_steep }, { "review", test_review }, { "hidden", test_hidden_bones }, { "time", test_time } };
 	for (int i = 1; i < argc; ++i)
 		if (std::none_of(std::begin(sections), std::end(sections), [&](const auto &s) { return std::string(s.name) == argv[i]; }))
