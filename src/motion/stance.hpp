@@ -44,9 +44,14 @@ namespace hifi::motion
 	// The bones as the game posed them unarmed, armed. root: the matrix the body was posed with (rows x, y, z, place)
 	void arm(const skeleton &sk, const armed_set &set, const armed &how, const float *root, bone *bones);
 
-	// What the unarmed pose has put away: a bit for each place an item hangs from (kItemFirst on) that the game has shrunk to
-	// nothing, or has under the ground, but for what the hands hold (slots; less than kItemFirst: nothing). The armed motions
-	// have it whole again, a little under the ground, where it showed as she ran; hide shrinks it after them
-	uint32_t put_away(const skeleton &sk, const bone *bones, float root_y, int main, int off);
-	void hide(const skeleton &sk, uint32_t away, bone *bones);
+	// The bones the unarmed pose has put away: shrunk to nothing, or an item's (kItemFirst on) under the ground, but for what
+	// the hands hold (slots; less than kItemFirst: nothing). A bow or a crossbow hangs from bones of its own (the Mithra's 89
+	// to 93), none of those slots: the armed motions have it whole again at the ground, where it showed as she ran. hide
+	// shrinks them after the armed motions
+	struct away
+	{
+		bool bone[kMaxBones];
+	};
+	void put_away(const skeleton &sk, const bone *bones, float root_y, int main, int off, away &out);
+	void hide(const skeleton &sk, const away &what, bone *bones);
 }

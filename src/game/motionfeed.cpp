@@ -730,7 +730,8 @@ namespace hifi::game::motionfeed
 		if (s.amount > 0.0f && s.set != nullptr && known)
 		{
 			s.how.amount = s.amount * s.amount * (3.0f - 2.0f * s.amount);
-			const uint32_t away = mo::put_away(sk, bones, root[13], w.main, w.off);
+			static mo::away away;
+			mo::put_away(sk, bones, root[13], w.main, w.off, away);
 			mo::arm(sk, *s.set, s.how, root, bones);
 			mo::hide(sk, away, bones);
 			did = true;

@@ -288,35 +288,33 @@ namespace hifi::motion
 		}
 	}
 
-	uint32_t put_away(const skeleton &sk, const bone *bones, float root_y, int main, int off)
+	void put_away(const skeleton &sk, const bone *bones, float root_y, int main, int off, away &out)
 	{
+		out = away();
 		const auto at = [&](int slot) { return slot >= int(kItemFirst) && slot <= int(kItemLast) ? int(sk.slot[slot]) : -1; };
 		const int held[2] = { at(main), at(off) };
-		uint32_t away = 0;
+		bool item[kMaxBones] = {}, in_hand[kMaxBones] = {};
 		for (uint32_t k = kItemFirst; k <= kItemLast; ++k)
+			if (sk.slot[k] > 0 && uint32_t(sk.slot[k]) < sk.bones)
+				item[sk.slot[k]] = true;
+		for (uint32_t i = 2; i < sk.bones && i < kMaxBones; ++i)
 		{
-			const int item = sk.slot[k];
-			if (item <= 0 || uint32_t(item) >= sk.bones || item == held[0] || item == held[1])
+			const uint32_t p = sk.parent[i];
+			in_hand[i] = int(i) == held[0] || int(i) == held[1] || in_hand[p];
+			if (in_hand[i])
 				continue;
-			const float *const m = bones[item].m;
-			const float size = std::fabs(m[0]) + std::fabs(m[1]) + std::fabs(m[2]) + std::fabs(m[3]) + std::fabs(m[4]) + std::fabs(m[5]);
-			if (size < 1e-3f || m[10] - root_y > 0.04f)
-				away |= 1u << (k - kItemFirst);
+			const float *const m = bones[i].m;
+			float size = 0;
+			for (int k = 0; k < 9; ++k)
+				size += std::fabs(m[k]);
+			out.bone[i] = out.bone[p] || size < 1e-3f || (item[i] && m[10] - root_y > 0.04f);
 		}
-		return away;
 	}
 
-	void hide(const skeleton &sk, uint32_t away, bone *bones)
+	void hide(const skeleton &sk, const away &what, bone *bones)
 	{
-		bool gone[kMaxBones] = {};
-		for (uint32_t k = kItemFirst; k <= kItemLast; ++k)
-			if ((away & 1u << (k - kItemFirst)) != 0 && sk.slot[k] > 0 && uint32_t(sk.slot[k]) < sk.bones)
-				gone[sk.slot[k]] = true;
-		for (uint32_t i = 1; i < sk.bones; ++i)
-		{
-			gone[i] = gone[i] || gone[sk.parent[i]];
-			if (gone[i])
+		for (uint32_t i = 2; i < sk.bones && i < kMaxBones; ++i)
+			if (what.bone[i])
 				std::fill_n(bones[i].m, 9, 0.0f);
-		}
 	}
 }

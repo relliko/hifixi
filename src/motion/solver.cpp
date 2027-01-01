@@ -236,27 +236,34 @@ namespace hifi::motion
 		}
 
 		// How far the game stands the root over the floor under it. It moves a character as a ball of half a yalm: up a stair
-		// the ball is on the next step as soon as it touches its edge, up to 43 cm before the root is over it, and a stop there
-		// leaves it so (docs/character-motion.md, "Stairs"). Drawn there she hovered, then sank as the feet went to the floor.
-		// 0 when nothing beside it is as high as the root: on a lift, in the air
-		constexpr float kPerchMost = 0.45f, kPerchReach = 0.46f;
+		// the ball is on the next step as soon as it touches its edge, up to 43 cm before the root is over it, where steps
+		// are narrow on the one after that; between two edges it falls a little. All of that stops with the movement, so she
+		// stands at any height between the floor under her and the highest step beside her (docs/character-motion.md,
+		// "Stairs"). Drawn there she hovered, or bounced up and sank as the feet went to the floor. 0 when nothing beside it
+		// is as high as the root: on a lift, in the air
+		constexpr float kPerchMost = 0.85f, kPerchReach = 0.5f;
 		float perch_of(const input &in, bool was)
 		{
 			float up = 0, other = 0;
 			v3 n, m;
 			const v3 root(in.root);
-			if (in.ground == nullptr || !floor_at(in.ground, root, up, n) || n.y > -0.9994f)
+			if (in.ground == nullptr || !floor_at(in.ground, root, up, n))
 				return 0;
 			const float over = -root.y - up;
-			if (over < kRideStep || over > kPerchMost)
+			if (std::fabs(over) < kRideFloor || over > kPerchMost || over < -0.3f) // (under it: one gliding up a ramp along the steps)
 				return 0;
 			if (was)
 				return over; // (coming down off it: between the two)
-			for (int ring = 1; ring <= 6; ++ring)
+			for (int ring = 1; ring <= 5; ++ring)
 				for (int k = 0; k < 16; ++k)
 				{
-					const float a = float(k) * (kPi / 8.0f), d = kPerchReach * float(ring) / 6.0f;
-					if (floor_at(in.ground, root + v3(std::cos(a) * d, 0, std::sin(a) * d), other, m) && m.y < -0.9f && std::fabs(other + root.y) < 0.02f)
+					const float a = float(k) * (kPi / 8.0f), d = kPerchReach * float(ring) / 5.0f;
+					const v3 aside(std::cos(a) * d, 0, std::sin(a) * d);
+					if (!floor_at(in.ground, root + aside, other, m) || m.y > -0.7f)
+						continue;
+					// (a step: off the plane of the floor under it, which may be a stair's sloping side)
+					const float plane = up + (n.x * aside.x + n.z * aside.z) / n.y;
+					if (over > 0.0f ? other > plane + kRideStep && other > -root.y - 0.05f && other < up + kPerchMost : other < plane - kRideStep && other < -root.y + 0.05f)
 						return over;
 				}
 			return 0;
@@ -265,50 +272,72 @@ namespace hifi::motion
 		// Where the body belongs against the root's own height: each stair edge near the root, ahead or behind along the way
 		// it goes, takes it half a step towards the other side at the edge itself and nothing at kRideReach, so what the
 		// root jumps there the body doesn't. Smooth ground gives nothing, whatever its slope
+		// (one way from the root: false when it runs off the steps, over an edge with nothing past it or against a wall)
+		bool ride_along(const input &in, const v3 &root, float was, v3 n, const v3 &way, float &sum)
+		{
+			sum = 0;
+			float y = 0;
+			v3 m;
+			constexpr int kParts = 4;
+			for (int k = 1; k <= kParts; ++k)
+			{
+				const float a = kRideReach * float(k - 1) / kParts, b = kRideReach * float(k) / kParts;
+				const auto at = [&](float d, float &up, v3 &normal) {
+					v3 p = root + way * d;
+					p.y = -was;
+					return floor_at(in.ground, p, up, normal);
+				};
+				if (!at(b, y, m))
+					return false;
+				// (what the ground's own slope makes of it, at the steeper end)
+				const auto steep = [](const v3 &v) { return std::sqrt(std::max(0.0f, 1.0f - v.y * v.y)) / std::max(0.5f, std::fabs(v.y)); };
+				const float slope = std::max(steep(n), steep(m)) * (b - a);
+				const float jump = y - was;
+				if (std::fabs(jump) > kRideMost)
+					return false; // (a ledge or a wall: nothing it walks up)
+				if (std::fabs(jump) > slope + kRideStep)
+				{
+					float lo = a, hi = b, mid_y;
+					v3 unused;
+					for (int c = 0; c < 5; ++c)
+					{
+						const float mid = (lo + hi) * 0.5f;
+						if (at(mid, mid_y, unused) && std::fabs(mid_y - was) > std::fabs(jump) * 0.5f)
+							hi = mid;
+						else
+							lo = mid;
+					}
+					const float left = 1.0f - (lo + hi) * 0.5f / kRideReach;
+					sum += jump * left * left * 0.5f;
+				}
+				was = y, n = m;
+			}
+			return true;
+		}
 		float ride_of(const input &in, const v3 &way)
 		{
 			const v3 root(in.root);
-			float sum = 0;
+			float was = 0, sum = 0;
+			v3 n;
+			if (!floor_at(in.ground, root, was, n))
+				return 0;
+			// (on a curved stair straight ahead soon runs off its side, and the body dropped for a frame: then a little to
+			// either side, as far along the way, so a step's edge across it is as near in all of them)
 			for (const float turn : { 1.0f, -1.0f })
 			{
-				float was = 0, y = 0;
-				v3 n, m;
-				if (!floor_at(in.ground, root, was, n))
-					return 0;
-				constexpr int kParts = 4;
-				for (int k = 1; k <= kParts; ++k)
+				float one = 0, all = 0;
+				if (ride_along(in, root, was, n, way * turn, one))
 				{
-					const float a = kRideReach * float(k - 1) / kParts, b = kRideReach * float(k) / kParts;
-					const auto at = [&](float d, float &up, v3 &normal) {
-						v3 p = root + way * (d * turn);
-						p.y = -was;
-						return floor_at(in.ground, p, up, normal);
-					};
-					if (!at(b, y, m))
-						break; // (an edge with nothing past it)
-					// (what the ground's own slope makes of it, at the steeper end)
-					const auto steep = [](const v3 &v) { return std::sqrt(std::max(0.0f, 1.0f - v.y * v.y)) / std::max(0.5f, std::fabs(v.y)); };
-					const float slope = std::max(steep(n), steep(m)) * (b - a);
-					const float jump = y - was;
-					if (std::fabs(jump) > kRideMost)
-						break; // (a ledge or a wall: nothing it walks up)
-					if (std::fabs(jump) > slope + kRideStep)
-					{
-						float lo = a, hi = b, mid_y;
-						v3 unused;
-						for (int c = 0; c < 5; ++c)
-						{
-							const float mid = (lo + hi) * 0.5f;
-							if (at(mid, mid_y, unused) && std::fabs(mid_y - was) > std::fabs(jump) * 0.5f)
-								hi = mid;
-							else
-								lo = mid;
-						}
-						const float left = 1.0f - (lo + hi) * 0.5f / kRideReach;
-						sum += jump * left * left * 0.5f;
-					}
-					was = y, n = m;
+					sum += one;
+					continue;
 				}
+				const float off = one;
+				int on = 0;
+				for (const float aside : { 0.35f, -0.35f, 0.8f, -0.8f })
+					if (on == 0 || std::fabs(aside) < 0.5f)
+						if (ride_along(in, root, was, n, v3(way.x + way.z * aside, 0, way.z - way.x * aside) * turn, one))
+							all += one, on++;
+				sum += on > 0 ? all / float(on) : off;
 			}
 			return sum;
 		}
@@ -1128,7 +1157,7 @@ namespace hifi::motion
 		}
 		// (stood at the height of the next step already: all of it worked out from the one under it)
 		input in = given;
-		const float perch = o.feet && in.feet ? perch_of(in, s.started && s.perch > 0.0f && in.dt <= kLongGap) : 0.0f;
+		const float perch = o.feet && in.feet ? perch_of(in, s.started && s.perch != 0.0f && in.dt <= kLongGap) : 0.0f;
 		in.root[1] += perch;
 		rig r(*in.sk, *in.b);
 		for (uint32_t i = 0; i < n; ++i)
@@ -1199,18 +1228,25 @@ namespace hifi::motion
 			s.on_floor = on ? s.on_floor + dt : 0.0f;
 			if (on && (begun || s.on_floor > kRideAfter))
 				to = resting || (in.paced && speed < 0.05f) ? 0.0f : ride_of(in, s.has_way ? v3(s.way) : turned(v3(1, 0, 0), axis(kY, in.yaw)));
-			// (the body goes to its new height no faster than up a slope of 45 degrees, however the root jumps or the way
-			// turns; off the floor, on a lift or in the air, it goes with the root)
+			// (the body goes up and down with its height along the steps, as fast as a stair at that speed takes it; whatever that
+			// height jumps by beyond it, the way turning, a narrow step, a stop, it makes up over the next tenths instead. Off the
+			// floor, on a lift or in the air, it goes with the root)
+			const float height = to - in.root[1];
 			if (on && !begun)
 			{
-				const float body = s.ride + (in.root[1] - root_was), most = (speed * 1.1f + 0.6f) * dt;
-				to = std::fabs(body - to) < kRideMost ? body + std::clamp(to - body, -most, most) : to;
+				const float went = height - s.rode, most = (speed * 0.7f + 0.1f) * dt;
+				s.give_up = std::fabs(went) < kPerchMost + kRideMost ? (s.give_up - (went - std::clamp(went, -most, most))) * std::exp(-dt * 11.0f) : 0.0f;
+				to += s.give_up;
 			}
 			else if (!begun)
 			{
 				const float from = s.ride + perch - s.perch; // (where it was, whichever step it's reckoned from)
 				to = from + (to - from) * (1.0f - std::exp(-dt * 12.0f));
+				s.give_up = to;
 			}
+			else
+				s.give_up = 0.0f;
+			s.rode = height;
 			s.perch = perch;
 			s.ride = to;
 			lifted.root[1] -= s.ride;
