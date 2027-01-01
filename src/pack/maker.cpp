@@ -59,6 +59,13 @@ namespace hifi::pack::maker
 			return ok;
 		}
 
+		// When a file was last written (0: not there)
+		uint64_t written(const std::wstring &path)
+		{
+			WIN32_FILE_ATTRIBUTE_DATA a;
+			return GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &a) ? (uint64_t(a.ftLastWriteTime.dwHighDateTime) << 32) | a.ftLastWriteTime.dwLowDateTime : 0;
+		}
+
 		void measure(view &v)
 		{
 			v.pack = false;
@@ -170,6 +177,7 @@ namespace hifi::pack::maker
 			view v;
 			bool seen = false;            // (a run seen working, its end not dealt with yet)
 			bool stopping = false;
+			uint64_t quiet_stamp = written(g_pack + L"\\making.txt"); // (making.txt as it was while nothing worked)
 			ULONGLONG started = 0;        // (asked for at, not seen yet)
 			HANDLE process = nullptr;     // (the run this side started, while started != 0: its end is seen at once)
 			std::string refused;          // (why the last wish came to nothing)
@@ -240,9 +248,13 @@ namespace hifi::pack::maker
 					stopping = false;
 					// (making or waiting with nothing running: it was ended, by a shutdown say; what's made is kept)
 					v.s = has ? (said.s == state::making || said.s == state::waiting ? state::stopped : said.s) : state::idle;
-					if (seen && v.s == state::done)
+					// (finished only when this pack's making.txt was written meanwhile: a run for another folder holds the same
+					// lock, and this one's file still says done from last time)
+					const uint64_t stamp = written(g_pack + L"\\making.txt");
+					if (seen && v.s == state::done && stamp != quiet_stamp)
 						v.finished++;
 					seen = false;
+					quiet_stamp = stamp;
 				}
 				if (v.s == state::done && !v.pack)
 					v.s = state::idle; // (its folder deleted by hand)
