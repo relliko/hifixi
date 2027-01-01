@@ -1246,6 +1246,36 @@ namespace
 			// (one: the Elvaan man, whose feet hardly fit the step, stopped exactly on its edge shifts 7 cm once more)
 			check(late <= 1 && sinks < 0.08 && low < 0.1 * z && toe_off < 0.08, std::string(w.name) + ", stopped on stairs: " + std::to_string(late) + " of " + std::to_string(stops) + " stops with the body going up or down after a third of a second, " + num(sinks * 100, 0) + " cm at most; at rest " + num(low * 100, 0) + " cm under the step it stands on, a toe " + num(toe_off * 100, 0) + " cm off the ground; " + std::to_string(bad) + " feet" + which);
 
+			// stopped close to a step's edge and not square to it, one foot over it: it stood at its height for a quarter of a
+			// second, then sank to the step below (Alex, 2026-12-31: "the annoying float and drop", Lower Jeuno; video 20.19.33)
+			double sunk = 0, apart = 9, apart_game = 9, moved = 0;
+			int low_ones = 0, tries = 0;
+			std::string worst;
+			for (const int way : { 1, -1 })
+				for (const float turn : { 0.3f, 0.6f, 0.9f, 1.2f, 1.5f, -0.6f, -1.2f })
+					for (const float at : { 2.005f, 2.03f, 2.06f, 2.1f, 2.44f, 2.47f, 2.495f })
+					{
+						double rest = 0;
+						const uint32_t phase = uint32_t(tries * 20) % 80;
+						go(steps, phase, 60, 125, [&](int f, float *root, float &yaw) {
+							root[0] = at - float(way * (60 - f)) * 5 / 60 * std::cos(turn);
+							root[2] = -float(60 - f) * 5 / 60 * std::sin(turn);
+							const float k = std::clamp(std::floor((root[0] - 1.0f) / 0.5f) + 1.0f, 0.0f, 9.0f);
+							root[1] = -0.25f * k, yaw = way > 0 ? -turn : 3.14159265f + turn;
+						}, [&](int f, const std::vector<mo::bone> &pose, const std::vector<mo::bone> &out, const float *) {
+							if (f < 124)
+								return;
+							rest = out[1].m[10] - pose[1].m[10];
+							const auto between = [&](const std::vector<mo::bone> &q) { return double(std::hypot(q[b.legs[0].ankle].m[9] - q[b.legs[1].ankle].m[9], q[b.legs[0].ankle].m[11] - q[b.legs[1].ankle].m[11])); };
+							apart = std::min(apart, between(out)), apart_game = std::min(apart_game, between(pose));
+							moved = std::max<double>(moved, std::hypot(out[1].m[9] - pose[1].m[9], out[1].m[11] - pose[1].m[11]));
+						});
+						tries++, low_ones += rest > 0.08;
+						if (rest > sunk)
+							sunk = rest, worst = std::string(way > 0 ? "up" : "down") + " at " + num(at, 2) + ", turned " + num(turn, 1);
+					}
+			check(low_ones == 0 && moved < 0.5 * z && apart > std::min(0.5 * apart_game, 0.2 * z), "  by a step's edge, at an angle: " + std::to_string(low_ones) + " of " + std::to_string(tries) + " stops end a step down, " + num(sunk * 100, 0) + " cm at most (" + worst + "); the body " + num(moved * 100, 0) + " cm from its place at most, the feet " + num(apart * 100, 0) + " apart at least (the game's " + num(apart_game * 100, 0) + ")");
+
 			// a stop on the level: the hips not pushed out in front of the chest
 			double thrust = 0, tip = 0;
 			for (uint32_t phase = 0; phase < 80; phase += 10)

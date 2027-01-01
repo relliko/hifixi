@@ -32,6 +32,7 @@ namespace hifi::motion
 		// stands and not past it
 		constexpr float kBrake = 0.35f;  // (how much of the lean is left when it's against the way: the weight itself does the rest)
 		constexpr float kOwnStep = 0.36f; // (how far along itself a foot is moved to stand on the step the actor is on)
+		constexpr float kOnto = 0.45f;   // (how far the whole stance is, when one foot can't get there so)
 		constexpr float kShort = 0.02f;  // (yalms from its place at which a step is over)
 		constexpr float kRunPace = 5.0f; // (the game's run, yalms a second: someone first seen in one, till their own is known)
 		constexpr float kFollow = 14.0f, kBehind = 0.4f, kDriftMost = 0.5f;
@@ -364,6 +365,63 @@ namespace hifi::motion
 				return !astray(at) && !astray(at + way * (barely ? 0.0f : -0.05f * z)) && !astray(at + way * std::max(0.05f * z, reach * (barely ? 1.0f : 1.3f)));
 			}
 
+			// A foot moved along itself onto the actor's step, as little as it takes: false when no way there leads onto it
+			bool slide(v3 &at, const v3 &toe) const
+			{
+				const float flat = std::hypot(toe.x, toe.z);
+				const v3 way = flat > 1e-4f ? v3(toe.x / flat, 0, toe.z / flat) : v3();
+				for (const bool barely : { false, true })
+					for (int k = 0; k <= 18; ++k)
+						for (const float d : { float(k) / 18.0f * kOwnStep * z, float(-k) / 18.0f * kOwnStep * z })
+							if (fits(at + way * d, toe, barely))
+							{
+								at = at + way * d;
+								return true;
+							}
+				return false;
+			}
+
+			// Coming to rest close to a stair's edge, and not square to it, one foot may be out over it where no way along itself
+			// leads onto the actor's step: it went to the one below, and the body sank after it. The whole stance moves onto the
+			// step then, the shortest way both feet fit, the body with them; a stance wider than the step is drawn in a little.
+			// Worked out once for where the actor stands: how far each foot goes
+			void onto_own(const quat &to_yaw, v3 out[2])
+			{
+				out[0] = out[1] = v3();
+				if (!resting || !has_own || !s.foot[0].has_home || !s.foot[1].has_home)
+				{
+					s.onto_known = false;
+					return;
+				}
+				const v3 place = root + ahead;
+				if (!s.onto_known || std::hypot(place.x - s.onto_at[0], place.z - s.onto_at[1]) > 0.01f || std::fabs(wrap(in.yaw - s.onto_at[2])) > 0.02f)
+				{
+					v3 at[2], toe[2], best[2];
+					for (int i = 0; i < 2; ++i)
+						at[i] = place + turned(v3(s.foot[i].home), to_yaw), toe[i] = turned(v3(s.foot[i].stood), to_yaw);
+					const v3 half = (at[1] - at[0]) * 0.5f, middle = (at[0] + at[1]) * 0.5f;
+					// (each along itself will do, where that leaves them apart)
+					v3 to[2] = { at[0], at[1] };
+					bool found = slide(to[0], toe[0]) && slide(to[1], toe[1]) && std::hypot(to[1].x - to[0].x, to[1].z - to[0].z) > 1.4f * std::hypot(half.x, half.z);
+					for (const float wide : { 1.0f, 0.8f, 0.6f, 0.45f })
+						for (const bool barely : { false, true })
+							for (int ring = 0; ring <= 15 && !found; ++ring)
+								for (int k = 0; k < (ring == 0 ? 1 : 24) && !found; ++k)
+								{
+									const float a = float(k) * (kPi / 12.0f), r_ = float(ring) / 15.0f * kOnto * z;
+									const v3 c = middle + v3(std::cos(a) * r_, 0, std::sin(a) * r_), p = c - half * wide, q = c + half * wide;
+									if (fits(p, toe[0], barely) && fits(q, toe[1], barely))
+										best[0] = p - at[0], best[1] = q - at[1], found = true;
+								}
+					for (int i = 0; i < 2; ++i)
+						s.onto[i][0] = best[i].x, s.onto[i][1] = best[i].z;
+					s.onto_at[0] = place.x, s.onto_at[1] = place.z, s.onto_at[2] = in.yaw;
+					s.onto_known = true;
+				}
+				for (int i = 0; i < 2; ++i)
+					out[i] = v3(s.onto[i][0], 0, s.onto[i][1]);
+			}
+
 			// A foot placed across a stair's edge: moved along itself to where heel and toe are on one step
 			void one_step(v3 &at, const v3 &toe) const
 			{
@@ -382,14 +440,11 @@ namespace hifi::motion
 				// the whole body would sink after it)
 				if (resting && has_own)
 				{
-					for (const bool barely : { false, true })
-						for (int k = 0; k <= 18; ++k)
-							for (const float d : { float(k) / 18.0f * kOwnStep * z, float(-k) / 18.0f * kOwnStep * z })
-								if (fits(at + way * d, toe, barely))
-								{
-									at = at + way * d;
-									return;
-								}
+					// (moved there with the whole stance: as it is)
+					if (std::fabs(s.onto[0][0]) + std::fabs(s.onto[0][1]) + std::fabs(s.onto[1][0]) + std::fabs(s.onto[1][1]) > 0.0f && fits(at, toe, true))
+						return;
+					if (slide(at, toe))
+						return;
 				}
 				if (even(0))
 					return;
@@ -513,6 +568,9 @@ namespace hifi::motion
 					if (dt > 1e-6f)
 						s.posed = shift < kArrived * z * dt;
 				}
+				v3 onto[2];
+				onto_own(to_yaw, onto);
+				const bool shifted = std::fabs(onto[0].x) + std::fabs(onto[0].z) + std::fabs(onto[1].x) + std::fabs(onto[1].z) > 0.0f;
 				if ((standing || (stopping && s.tap)) && s.foot[0].planted && s.foot[1].planted && s.foot[0].step <= 0.0f && s.foot[1].step <= 0.0f)
 				{
 					state::planted_foot *next = nullptr;
@@ -523,7 +581,7 @@ namespace hifi::motion
 						// (the pose itself has taken another stance, a fight's say: into it, once it's nearly there)
 						const float other = std::hypot(f.home[0] - f.put[0], f.home[2] - f.put[2]);
 						const bool taken = f.has_home && other > (s.posed ? kTurnedOff : kNewStance) * z;
-						const bool steps = out > kHoldLoose * std::max(z, 0.6f) || (out > kTurnedOff * z && (s.tap || taken || round > (s.settled >= kTurnOver ? kTurnedRest : kTurnedMost)));
+						const bool steps = out > kHoldLoose * std::max(z, 0.6f) || (out > kTurnedOff * z && (s.tap || taken || shifted || round > (s.settled >= kTurnOver ? kTurnedRest : kTurnedMost)));
 						// (one still gliding in from its last step has yet to arrive)
 						if (steps && out > most && f.off[0] * f.off_v[0] + f.off[2] * f.off_v[2] > -kArrived * z * out)
 							next = &f, most = out;
@@ -557,11 +615,12 @@ namespace hifi::motion
 						float far = 9.0f;
 						if (f.planted && f.has_home)
 						{
-							v3 d = lock - (turned(v3(f.home), to_yaw) + root + ahead);
+							v3 d = lock - (turned(v3(f.home), to_yaw) + root + ahead + onto[i]);
 							d.y = 0;
 							far = len(d);
 						}
-						f.stay = f.planted && far < kStopStay * z && !(resting && !fits(lock, foot, true)) ? 1 : 0;
+						// (the stance moved onto the step: near its new place only, or the other would come down on it)
+						f.stay = f.planted && far < (shifted ? 0.4f : 1.0f) * kStopStay * z && !(resting && !fits(lock, foot, true)) ? 1 : 0;
 						if (f.planted && f.stay == 0)
 							f.step = 1.0f, f.hop = std::min(0.05f * z, far * 0.15f);
 					}
@@ -573,7 +632,7 @@ namespace hifi::motion
 					v3 slip(f.slip), aim;
 					if (moving < 1.0f)
 					{
-						v3 on = w.at;
+						v3 on = w.at + onto[i];
 						one_step(on, foot);
 						aim = (on - w.at) * (resting ? 1.0f : smooth(0, 1, 1.0f - moving));
 					}

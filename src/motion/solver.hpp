@@ -79,6 +79,8 @@ namespace hifi::motion
 			float put[3]; // home, then
 			float stood[3]; // its toe from its ankle, standing (as home: the body facing along x)
 		} foot[2];
+		float onto[2][2], onto_at[3]; // stopped by a stair's edge: how far each foot goes with the stance onto the actor's step (x, z); for which place and yaw
+		bool onto_known;
 		float feet_share, stride; // (feet_share below 0: not begun)
 		float moved, tread;       // (moving, the frame before; how long it has run without getting anywhere)
 		float faced, settled;     // (which way it faced, the frame before; how long it has stood without turning)

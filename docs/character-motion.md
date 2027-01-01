@@ -94,6 +94,9 @@ If anything is missing or a number isn't finite, the character is drawn exactly 
   Braking she leans back a third as much, and her hips aren't pushed forward under it (Alex: "like a hip thrust").
 - **Stopped on stairs** the feet go to the step the actor stands on, and the body to that height at once. They used to go to
   the nearest place that was level, often the step below, and the body sank after them a third of a second later.
+  Close to an edge (7 cm) and not square to it, a foot moved along itself can't always get there: it went to the step below
+  and the body hovered, then sank (Alex, 2026-12-31: "the annoying float and drop"). The whole stance moves onto the step
+  then, both feet and the body, the shortest way (21 cm at most for the Mithra, up to 44 for others; a wide stance is drawn in).
 - The hips trail a little and drop up to 5 cm at the hardest push.
 - The body's turn is eased. **To check in game first:** how fast the game itself turns a character. The demo used
   720 degrees a second on both sides, which was a guess. If the game already eases it, this part is left out.
