@@ -71,15 +71,16 @@ namespace hifi::motion
 			uint8_t knees;
 			float knee_max_deg; // (the furthest any walk, run, stance or swing of the race's bends one)
 			float toe_height;
+			uint8_t ranged; // (the bones every one of the race's bows and crossbows is made for: this and the four after it)
 		};
 		constexpr entry kBodies[] = {
-			{ "hume_m", 94, { 37, 31 }, 2, 73.0f, 0.038f },
-			{ "hume_f", 97, { 17, 11 }, 2, 81.0f, 0.019f },
-			{ "elvaan_m", 99, { 15, 9 }, 2, 61.0f, 0.034f },
-			{ "elvaan_f", 99, { 9, 15 }, 2, 68.0f, 0.025f },
-			{ "taru", 93, { 82, 77 }, 1, 109.0f, 0.011f },
-			{ "mithra", 108, { 9, 15 }, 2, 66.0f, 0.018f },
-			{ "galka", 107, { 17, 10 }, 2, 59.0f, 0.045f },
+			{ "hume_m", 94, { 37, 31 }, 2, 73.0f, 0.038f, 89 },
+			{ "hume_f", 97, { 17, 11 }, 2, 81.0f, 0.019f, 78 },
+			{ "elvaan_m", 99, { 15, 9 }, 2, 61.0f, 0.034f, 72 },
+			{ "elvaan_f", 99, { 9, 15 }, 2, 68.0f, 0.025f, 26 },
+			{ "taru", 93, { 82, 77 }, 1, 109.0f, 0.011f, 45 },
+			{ "mithra", 108, { 9, 15 }, 2, 66.0f, 0.018f, 89 },
+			{ "galka", 107, { 17, 10 }, 2, 59.0f, 0.045f, 102 },
 		};
 	}
 
@@ -110,6 +111,7 @@ namespace hifi::motion
 		}
 		out.name = e->name;
 		out.toe_height = e->toe_height;
+		out.ranged = e->ranged;
 		out.chest = uint8_t(s.slot[7]);
 		out.neck = uint8_t(s.slot[3]);
 		for (uint32_t i = out.neck + 1u; i < s.bones && out.head == 0; ++i)
@@ -198,6 +200,32 @@ namespace hifi::motion
 		for (uint32_t c = 0; c < out.chain_count; ++c)
 			if (out.chains[c].hang)
 				own_axes(s, out.chains[c].bone[0], down, out.chains[c].down);
+		return true;
+	}
+
+	bool put_ranged_away(const skeleton &s, const body &b, chars::bone *bones)
+	{
+		constexpr float kFromRest = 0.15f;
+		const uint32_t r = b.ranged;
+		if (r == 0 || r >= s.bones)
+			return false;
+		const float *const m = bones[r].m, *const p = bones[s.parent[r]].m, *const t = s.rest_t[r];
+		const float size = std::sqrt(p[0] * p[0] + p[1] * p[1] + p[2] * p[2]);
+		float off = 0, whole = 0;
+		for (int c = 0; c < 3; ++c)
+		{
+			const float d = m[9 + c] - (p[9 + c] + t[0] * p[c] + t[1] * p[3 + c] + t[2] * p[6 + c]);
+			off += d * d;
+		}
+		for (int k = 0; k < 9; ++k)
+			whole += std::fabs(m[k]);
+		if (!(whole > 0.0f) || !(off < kFromRest * kFromRest * size * size))
+			return false;
+		bool its[kMaxBones] = {};
+		for (uint32_t i = r; i < s.bones; ++i)
+			if (its[i] = i == r || its[s.parent[i]]; its[i])
+				for (int k = 0; k < 9; ++k)
+					bones[i].m[k] = 0.0f;
 		return true;
 	}
 }

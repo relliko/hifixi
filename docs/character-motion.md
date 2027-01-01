@@ -192,6 +192,10 @@ by more than 4 cm. They used to stay up to 20 cm off it.
 - Loose parts and the head keep working where only the feet have to stop. A rider's body stays the game's too: the mount
   is drawn as the game has it, and a body leaning or turning by itself comes off the saddle.
 - Someone first seen in full run has no known speed until the next frame: nothing leans until then.
+- A bow or a crossbow nobody is using lies at the feet, on bones of its own (`body::ranged` and the four after it). Most of
+  the game's motions shrink it there, but ten of the Mithra's fourteen fighting runs, the Elvaan woman's and a few others
+  don't, so it stuck out of the ground in a real fight. `put_ranged_away` shrinks it while it's within 0.15 of its rest
+  place, for everyone whose motion is corrected; in use it's never nearer than 0.37.
 - Bones the game shrinks to nothing (hair and ears under a hat) stay so, and the rest is corrected all the same.
 - An emote or a weapon skill keeps its own head too.
 - A run that gets nowhere (against a wall) has the animation's own feet after a tenth of a second.

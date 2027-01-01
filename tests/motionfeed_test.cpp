@@ -134,6 +134,9 @@ namespace
 				for (mo::bone &b : pose)
 					b.m[9 + k] += d[k];
 			}
+			// (the recordings have a crossbow whole at the feet: shrunk, as the game's own motions have it out of a fight)
+			if (body->b.ranged != 0)
+				mo::put_ranged_away(body->sk, body->b, pose.data());
 		}
 		bool draw(uint32_t count = 0)
 		{
@@ -1101,6 +1104,76 @@ namespace
 		}
 	}
 
+	// A bow or a crossbow nobody is using: the game leaves it at the feet, and in a Mithra's fighting motions (the Elvaan
+	// woman's run, others' here and there) whole, where it showed (Alex, 2026-12-31). Gone there, for everyone, in a fight or
+	// out of one; whole in the hands
+	void test_ranged()
+	{
+		const uint32_t ranged[7] = { 89, 78, 72, 26, 45, 89, 102 };
+		for (int w = 0; w < 7; ++w)
+		{
+			auto d = std::make_unique<body_data>();
+			d->load(sk2(kBodies[w].rel));
+			recording r;
+			if (!r.load(kRecordings + "in_" + kBodies[w].name + "_run.bin"))
+				continue;
+			const auto size = [](const mo::bone &b) { return std::hypot(b.m[0], b.m[1], b.m[2]) + std::hypot(b.m[3], b.m[4], b.m[5]) + std::hypot(b.m[6], b.m[7], b.m[8]); };
+			const uint32_t b = ranged[w], p = d->sk.parent[b];
+			const slope hill;
+			int shown[3] = {}, lost = 0, others = 0;
+			for (int way = 0; way < 4; ++way) // (a fight, another's fight, carried drawn with /hifi weapon; in use)
+			{
+				actor a;
+				a.body = d.get();
+				put(a.node.data(), 0xC, addr(&d->handle));
+				a.a[0x87E] = 0x70, a.a[0x888] = 0xFF, a.a[0x87B] = way == 2 ? 2 : 0xFF;
+				if (way != 2)
+					put(a.a.data(), 0x83C, uint16_t(0x0101));
+				const uintptr_t me = uintptr_t(a.a.data());
+				afresh(&hill);
+				mf::set_player(way == 1 ? 0 : me);
+				mf::set_weapon(way == 2);
+				for (int i = 0; i < 40; ++i) // (the last one's stance faded out)
+					frame(), a.at(r, 0), a.out = a.pose, mf::hold_weapon(me, uintptr_t(a.node.data()), d->at(), uintptr_t(a.matrix), a.out.data(), uint32_t(a.out.size()));
+				for (uint32_t i = 0; i < 60; ++i)
+				{
+					frame();
+					a.at(r, i);
+					a.family("run?"), a.motions("run0", "run1");
+					put(a.old0.element, 0x10, 1.0f), put(a.whole.element, 0x10, 1.0f);
+					// as the files have it: at its rest place on its parent, or up at the hands
+					for (uint32_t k = b; k < b + 5; ++k)
+					{
+						const uint32_t q = d->sk.parent[k];
+						const float *const m = a.pose[q].m, *const t = d->sk.rest_t[k];
+						a.pose[k] = a.pose[p];
+						for (int c = 0; c < 3; ++c)
+							a.pose[k].m[9 + c] = m[9 + c] + t[0] * m[c] + t[1] * m[3 + c] + t[2] * m[6 + c] - (k == b && way == 3 && c == 1 ? (w == 4 ? 0.37f : 0.85f) : 0.0f);
+					}
+					a.out = a.pose;
+					mf::hold_weapon(me, uintptr_t(a.node.data()), d->at(), uintptr_t(a.matrix), a.out.data(), uint32_t(a.out.size()));
+					if (i == 0 && way == 2)
+						mf::test::settle_stance();
+					mf::apply(me, uintptr_t(a.node.data()), d->at(), uintptr_t(a.matrix), a.out.data(), uint32_t(a.out.size()), seq);
+					for (uint32_t k = 0; k < a.out.size(); ++k)
+					{
+						const bool its = k >= b && k < b + 5;
+						if (its && way < 3)
+							shown[way] += size(a.out[k]) > 1e-4f;
+						else if (its)
+							lost += size(a.out[k]) < 1.0f;
+						else if (way != 2 && a.pose[k].m[10] - a.matrix[13] < 0.03f) // (drawn, the fight's motions put other things away)
+							others += size(a.out[k]) < size(a.pose[k]) * 0.99f;
+					}
+				}
+			}
+			check(shown[0] + shown[1] + shown[2] == 0 && lost + others == 0, std::string(kBodies[w].name) + ": a crossbow nobody uses, at the feet: drawn " + std::to_string(shown[0]) + " times in a fight, " + std::to_string(shown[1]) + " in another's, " + std::to_string(shown[2]) +
+					" carried drawn; in the hands it's gone " + std::to_string(lost) + " times, and " + std::to_string(others) + " others shrunk");
+		}
+		mf::set_weapon(false);
+		mf::set_on(false);
+	}
+
 	// Carried drawn, she stands and walks as in a fight: the poses against the game's motions (build\motion\stance_mithra.bin,
 	// tests\stance_oracle.py)
 	void test_armed()
@@ -1352,6 +1425,7 @@ int main()
 	test_states();
 	test_weapon();
 	test_sound();
+	test_ranged();
 	test_armed();
 	test_hand();
 	test_zones();

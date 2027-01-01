@@ -5,6 +5,7 @@
 // research/motion-demo/bodies.py. Every knee turns about its parent's z only, in every motion checked.
 
 #include "skeleton.hpp"
+#include "../chars/charframe.hpp"
 
 namespace hifi::motion
 {
@@ -42,10 +43,17 @@ namespace hifi::motion
 		float face[3] = {};                              // the way the head looks, in its own axes
 		chain chains[12];
 		uint32_t chain_count = 0;
+		uint8_t ranged = 0;                              // what a bow or a crossbow hangs from, and its moving parts from that
 	};
 
 	constexpr uint8_t kHips = 1, kTorso = 2; // (every body's: moved, and leant, with all that hangs from them)
 
 	// False: not a player's body
 	bool find_body(const skeleton &s, body &out);
+
+	// A bow or a crossbow that isn't in use, shrunk to nothing. The game leaves it at its rest place, between the feet, and
+	// most of its motions shrink it there; but many of a Mithra's fighting ones, the Elvaan woman's run and a few of the others'
+	// don't, and it stuck out of the ground. In use it's 0.37 or more from there in every motion of every race's. False:
+	// nothing to do
+	bool put_ranged_away(const skeleton &s, const body &b, chars::bone *bones);
 }

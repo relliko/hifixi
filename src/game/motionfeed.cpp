@@ -496,7 +496,8 @@ namespace hifi::game::motionfeed
 					bones[i].m[c] = k.raw[i].m[c] + (k.out[i].m[c] - k.raw[i].m[c]) * strength;
 		}
 
-		bool run(uintptr_t actor, uintptr_t node, uintptr_t sk2, uintptr_t matrix, bone *bones, uint32_t count, uint32_t seq)
+		// (put: a crossbow that isn't in use was put away, whatever comes of the rest)
+		bool run(uintptr_t actor, uintptr_t node, uintptr_t sk2, uintptr_t matrix, bone *bones, uint32_t count, uint32_t seq, bool &put)
 		{
 			uint32_t handle = 0, header = 0;
 			if (!read_skeleton_words(node, sk2, handle, header))
@@ -507,6 +508,7 @@ namespace hifi::game::motionfeed
 			const frame_of *const sk = skeleton_of(sk2, handle, header, count);
 			if (sk == nullptr || !sk->body)
 				return false;
+			put = mo::put_ranged_away(sk->sk, sk->b, bones);
 
 			facts f;
 			if (!read_facts(actor, node, matrix, f))
@@ -738,17 +740,17 @@ namespace hifi::game::motionfeed
 		if (!g.on || !g.camera || seq != g.seq || count < 64 || count > mo::kMaxBones)
 			return false;
 		const int64_t from = ticks();
-		bool did = false;
+		bool did = false, put = false;
 		try
 		{
-			did = run(actor, node, sk2, matrix, bones, count, seq);
+			did = run(actor, node, sk2, matrix, bones, count, seq, put);
 		}
 		catch (const std::bad_alloc &) // (no memory left: the bones as they were; nothing may be thrown into the game)
 		{
 			g.faults++;
 		}
 		g.spent += ticks() - from;
-		return did;
+		return did || put;
 	}
 
 	void set_weapon(bool out) { g.weapon = out; }
@@ -860,6 +862,7 @@ namespace hifi::game::motionfeed
 			s.how.done = s.done;
 			s.how.doing_share = changing ? s.share * s.share * (3.0f - 2.0f * s.share) : 0.0f;
 			static mo::away away;
+			mo::put_ranged_away(sk, b, bones);
 			mo::put_away(sk, bones, root[13], w.main, w.off, away);
 			mo::arm(sk, *s.set, s.how, root, bones);
 			mo::hide(sk, away, bones);
