@@ -158,6 +158,12 @@ Sitting, resting, fishing, riding and emotes are left as the game has them. What
 away as it was before: the armed motions have a crossbow whole again at the ground, on bones of its own that are none of the item slots (the
 Mithra's 89 to 93), and it came up through it at each stride. It's off again at the next start.
 
+**It's drawn and put away as in the game** (Alex, 2026-12-31): by the game's own motions for the weapon, 1.2 s, which the
+file's own schedulers name ("in N" draws, "outN" puts away, N the item's info byte 4 at actor +0x87C; two weapons "in1N"
+and "ot1N", the main one's for both hands). Most carry the weapon from the hip to the hand themselves; one they don't
+changes places where the game plays its sound. Turned round halfway it goes back the way it came. On the move the legs
+stay the run's. No sound. Without such a motion the stance fades in.
+
 **With it she stands and moves as in a fight** (Alex, 2026-12-31; `src/motion/stance`). The motions are the game's, out of
 the player's own files: a race has a set for each weapon type (actor +0x87B), and others for a weapon in each hand
 (+0x8B5; the client's tables at 35D754 and 35D7C4). A set's stance (`btl0`, `btl1`) replaces the idle whole. Its walks

@@ -33,6 +33,10 @@ namespace hifi::game::motionfeed
 		constexpr float kFade = 5.0f;        // (how fast a character's correction comes and goes, a second)
 		constexpr double kMostFade = 0.05;   // (seconds of that in one frame, however long it was)
 		constexpr float kStance = 4.0f;      // (how fast yours becomes a fight's and back, a second)
+		constexpr float kChangeIn = 8.0f / 60.0f, kChangeOut = 8.0f / 60.0f; // (seconds the drawing motion comes in and goes over, the game's own)
+		constexpr float kWaitForSet = 0.5f;  // (seconds for its file to be read before the weapon is just there)
+		constexpr float kTakes = 0.12f;      // (seconds the weapon takes from hip to hand where no motion carries it)
+		constexpr float kInHand = 0.03f;     // (yalms from the grip at which a motion has it in the hand)
 		constexpr float kSettle = 4.0f;      // (how fast the far limit follows the crowd, a second)
 		constexpr uint32_t kMostKnown = 256; // (characters remembered)
 		constexpr uint32_t kSkeletons = 64;
@@ -115,6 +119,12 @@ namespace hifi::game::motionfeed
 			float amount = 0;
 			double at = 0;
 			mo::armed how;
+			// The weapon drawn and put away by the game's own motion
+			enum { nothing, drawing, putting_away } doing = nothing;
+			bool out = false;                          // it's out, or was before this change began
+			const mo::change *change = nullptr;        // (in `set`; the last one's while it fades)
+			bool putting = false;                      // it's putting away that's shown
+			float done = 0, share = 0, waited = 0;     // how far along, how much of it is shown, seconds waited for the set
 
 			// Another weapon's: read once this one's has faded out
 			void want(uint32_t id, uint32_t bones)
@@ -125,7 +135,7 @@ namespace hifi::game::motionfeed
 						return;
 					set = coming.get();
 				}
-				if (id == file || amount > 0.0f)
+				if (id == file || amount > 0.0f || share > 0.0f)
 					return;
 				set.reset();
 				file = id;
@@ -155,6 +165,7 @@ namespace hifi::game::motionfeed
 					coming.wait(), coming.get();
 				set.reset();
 				file = 0, amount = 0;
+				doing = nothing, out = false, change = nullptr, done = share = waited = 0;
 			}
 		};
 		stance g_stance;
@@ -238,6 +249,7 @@ namespace hifi::game::motionfeed
 			uint32_t family, linked;
 			uint16_t out, by_hand; // (out: the game has it drawn, +0x83C)
 			int8_t main, off, type; // (type: the main one's, which its motions go by; below 0: none)
+			int8_t change;          // (which of them draws it and puts it away: its item's info byte 4)
 			uint8_t two;            // (a weapon in each hand)
 		};
 		bool read_wielded(uintptr_t actor, wielded &w)
@@ -249,6 +261,7 @@ namespace hifi::game::motionfeed
 				w.out = at<uint16_t>(actor + 0x83C);
 				w.by_hand = at<uint16_t>(actor + 0x83E);
 				w.type = at<int8_t>(actor + 0x87B);
+				w.change = at<int8_t>(actor + 0x87C);
 				w.two = at<uint8_t>(actor + 0x8B5);
 				w.main = at<int8_t>(actor + 0x87E);
 				w.off = at<int8_t>(actor + 0x888);
@@ -688,7 +701,13 @@ namespace hifi::game::motionfeed
 	bool hold_weapon(uintptr_t actor, uintptr_t node, uintptr_t sk2, uintptr_t matrix, chars::bone *bones, uint32_t count)
 	{
 		stance &s = g_stance;
-		if ((!g.weapon && s.amount <= 0.0f) || actor == 0 || actor != g.player || count < 64 || count > mo::kMaxBones)
+		if (!g.weapon && s.amount <= 0.0f && !s.out && s.doing == stance::nothing && s.share <= 0.0f)
+		{
+			if (actor != 0 && actor == g.player)
+				s.at = seconds(); // (seen: drawn later, it's drawn before your eyes)
+			return false;
+		}
+		if (actor == 0 || actor != g.player || count < 64 || count > mo::kMaxBones)
 			return false;
 		wielded w;
 		if (!read_wielded(actor, w))
@@ -702,21 +721,69 @@ namespace hifi::game::motionfeed
 		static mo::skeleton sk;
 		if (size <= 16 || size - 16 > sizeof(data) || !read(sk2 + 0x30, data, size - 16) || !mo::read_skeleton(data, size - 16, sk) || sk.bones != count)
 			return false;
-		const bool carried = g.weapon && w.linked == 0 && w.by_hand == 0 && (moves(w.family) || stands(w.family) || draws(w.family));
+		// (wanted, or still out or on its way)
+		const bool about = g.weapon || s.out || s.doing != stance::nothing || s.amount > 0.0f || s.share > 0.0f;
+		const bool carried = about && w.linked == 0 && w.by_hand == 0 && (moves(w.family) || stands(w.family) || draws(w.family));
 
 		// The fight's stance over the unarmed one, a quarter second to it and from it. In a fight (the game has the weapon out:
 		// +0x83C), in an emote or anything else that isn't standing or going, the pose is the game's
 		mo::body b;
-		const uint32_t file = g.weapon && mo::find_body(sk, b) ? mo::armed_file(b, w.type, w.two != 0) : 0;
+		const uint32_t file = about && mo::find_body(sk, b) ? mo::armed_file(b, w.type, w.two != 0) : 0;
 		s.want(file, count);
 		motions m;
 		float root[16];
 		const bool known = read_motions(node, matrix, m, root);
-		const bool over = carried && known && w.out == 0 && m.plain && s.file == file && s.set != nullptr;
+		const bool set = s.file == file && s.set != nullptr, plain = carried && known && w.out == 0 && m.plain;
 		const double now = seconds();
 		const float step = float(std::clamp(now - s.at, 0.0, kMostFade));
+		// (not seen for a while, zoning say: as it's wanted, nothing to watch)
+		if (now - s.at > kGone)
+			s.out = g.weapon, s.doing = stance::nothing, s.share = 0.0f, s.change = nullptr, s.waited = 0.0f;
 		s.at = now;
-		s.amount = ease(s.amount, over ? 1.0f : 0.0f, step * kStance);
+
+		// Drawn and put away by the game's own motions ("in N", "outN": N at actor +0x87C), which take the weapon from the hip to
+		// the hand and back themselves. Turned round halfway it goes back the way it came. Without one, or when she isn't
+		// standing or going, the stance just fades in or out
+		if (s.doing == stance::nothing && g.weapon != s.out)
+		{
+			const int n = w.change >= 0 && w.change < mo::kChanges ? w.change : 0;
+			const mo::change *const c = set ? &(g.weapon ? s.set->draw : s.set->sheathe)[n] : nullptr;
+			s.waited += step;
+			if (c != nullptr && *c && plain)
+				s.doing = g.weapon ? stance::drawing : stance::putting_away, s.change = c, s.done = 0.0f, s.waited = 0.0f;
+			else if (set || file == 0 || !plain || s.waited > kWaitForSet)
+				s.out = g.weapon, s.waited = 0.0f;
+		}
+		else if (s.doing != stance::nothing && (s.doing == stance::drawing) != g.weapon)
+		{
+			const int n = w.change >= 0 && w.change < mo::kChanges ? w.change : 0;
+			const mo::change *const c = set ? &(g.weapon ? s.set->draw : s.set->sheathe)[n] : nullptr;
+			if (c != nullptr && *c)
+				s.doing = g.weapon ? stance::drawing : stance::putting_away, s.change = c, s.done = 1.0f - s.done;
+		}
+		if (!set)
+			s.change = nullptr, s.share = 0.0f;
+		if (s.doing != stance::nothing)
+		{
+			if (s.change == nullptr || !plain)
+				s.out = s.doing == stance::drawing, s.doing = stance::nothing;
+			else
+			{
+				s.share = ease(s.share, 1.0f, step / kChangeIn);
+				s.done += step / s.change->seconds;
+				if (s.done >= 1.0f)
+					s.done = 1.0f, s.out = s.doing == stance::drawing, s.doing = stance::nothing;
+			}
+		}
+		if (s.doing == stance::nothing)
+			s.share = ease(s.share, 0.0f, step / kChangeOut);
+		if (s.share <= 0.0f && s.doing == stance::nothing)
+			s.change = nullptr;
+		// (under the change, where it's whole, what comes after it is already there)
+		const bool armed_next = s.doing == stance::nothing ? s.out : (s.doing == stance::drawing) == (s.share >= 1.0f);
+		const float to = plain && set && armed_next ? 1.0f : 0.0f;
+		s.amount = s.doing != stance::nothing && s.share >= 1.0f ? to : ease(s.amount, to, step * kStance);
+
 		if (known)
 		{
 			// (one that has just ended goes on where it was while it fades)
@@ -727,9 +794,13 @@ namespace hifi::game::motionfeed
 			s.how.moving = m.weight;
 		}
 		bool did = false;
-		if (s.amount > 0.0f && s.set != nullptr && known)
+		const bool changing = s.change != nullptr && s.share > 0.0f;
+		if ((s.amount > 0.0f || changing) && s.set != nullptr && known)
 		{
 			s.how.amount = s.amount * s.amount * (3.0f - 2.0f * s.amount);
+			s.how.doing = changing ? s.change : nullptr;
+			s.how.done = s.done;
+			s.how.doing_share = changing ? s.share * s.share * (3.0f - 2.0f * s.share) : 0.0f;
 			static mo::away away;
 			mo::put_away(sk, bones, root[13], w.main, w.off, away);
 			mo::arm(sk, *s.set, s.how, root, bones);
@@ -743,13 +814,42 @@ namespace hifi::game::motionfeed
 			int8_t item;
 			uint32_t grip;
 		} hands[2] = { { w.main, mo::kMainGrip }, { w.off, mo::kOffGrip } };
+		// (out, it's in the hand; while it's drawn or put away the motion has it, and only what that has in the hand is held there)
+		const float held = s.out || s.doing == stance::drawing ? 1.0f : 0.0f;
+		s.putting = s.doing == stance::nothing ? !s.out : s.doing == stance::putting_away;
 		for (const auto &h : hands)
 		{
 			if (h.item < int8_t(mo::kItemFirst) || h.item > int8_t(mo::kItemLast))
 				continue; // (nothing in it: -1)
 			const int16_t item = sk.slot[uint8_t(h.item)], grip = sk.slot[h.grip];
-			if (item > 0 && grip > 0 && uint32_t(item) < count && uint32_t(grip) < count)
+			if (!(item > 0 && grip > 0 && uint32_t(item) < count && uint32_t(grip) < count))
+				continue;
+			float share = held;
+			if (changing)
+			{
+				const float *const p = bones[item].m, *const q = bones[grip].m;
+				const float apart = std::sqrt((p[9] - q[9]) * (p[9] - q[9]) + (p[10] - q[10]) * (p[10] - q[10]) + (p[11] - q[11]) * (p[11] - q[11]));
+				// (one the motion doesn't carry itself changes places where the game has the hand take it)
+				const float past = std::clamp((s.done - s.change->taken) * s.change->seconds / kTakes + 0.5f, 0.0f, 1.0f);
+				const float by_time = s.putting ? 1.0f - past : past;
+				share = std::max(std::clamp((kInHand * 2.0f - apart) / kInHand, 0.0f, 1.0f), by_time * by_time * (3.0f - 2.0f * by_time));
+			}
+			if (share <= 0.0f)
+				continue;
+			if (share >= 1.0f)
+			{
 				did = mo::carry(sk, bones, uint32_t(item), bones[grip]) || did;
+				continue;
+			}
+			static chars::bone at_hip[mo::kMaxBones];
+			std::memcpy(at_hip, bones, size_t(count) * sizeof(bone));
+			if (mo::carry(sk, bones, uint32_t(item), bones[grip]))
+			{
+				for (uint32_t i = 0; i < count; ++i)
+					for (int c = 0; c < 12; ++c)
+						bones[i].m[c] = at_hip[i].m[c] + (bones[i].m[c] - at_hip[i].m[c]) * share;
+				did = true;
+			}
 		}
 		return did;
 	}
@@ -840,5 +940,7 @@ namespace hifi::game::motionfeed
 				g_stance.coming.wait();
 		}
 		float stance() { return g_stance.amount; }
+		float change_share() { return g_stance.share; }
+		float change_done() { return g_stance.done; }
 	}
 }

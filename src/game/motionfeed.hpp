@@ -66,6 +66,8 @@ namespace hifi::game::motionfeed
 		// The stance being read from the game's files on a thread of its own waited for
 		void settle_stance();
 		float stance(); // (0..1: how much of it is shown)
+		float change_share(); // (the same of the drawing or putting away)
+		float change_done();  // (0..1: how far along that is)
 		using apply_fn = bool (*)(chars::bone *bones, uint32_t count);
 		void set_apply(apply_fn f);
 	}

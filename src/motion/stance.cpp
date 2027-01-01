@@ -218,6 +218,70 @@ namespace hifi::motion
 		}
 		if (!s.legs || !s.body || !s.going[size_t(gait::run)] || !s.going[size_t(gait::walk)])
 			return false;
+		// (drawing and putting away: which motion and how long from the file's own schedulers, as the game plays them. With two
+		// weapons "in N" only starts one for each hand: the main one's, "in1N", stands for both. None: the stance fades in)
+		const std::vector<bake::chunk> all = bake::chunks(dat);
+		const auto read_change = [&](const char *const (&names)[2], change &to) {
+			for (const char *n : names)
+				for (const bake::chunk &c : all)
+				{
+					if (c.type != 0x07 || std::memcmp(c.name, n, 4) != 0 || c.size < 0x40)
+						continue;
+					uint32_t from = 0;
+					std::memcpy(&from, c.body + 0x14, 4); // (the op list, from the chunk's start: its header is 16 bytes)
+					for (size_t p = from - 16; from >= 16 && p + 4 <= c.size;)
+					{
+						uint32_t w = 0;
+						std::memcpy(&w, c.body + p, 4);
+						const size_t size = size_t(w >> 8 & 0x1F) * 4;
+						if ((w & 0xFF) == 0 || size == 0 || p + size > c.size)
+							break;
+						if ((w & 0xFF) == 0x05 && size >= 12)
+						{
+							int16_t lasts = 0;
+							std::memcpy(&lasts, c.body + p + 6, 2);
+							change got;
+							for (const bake::chunk &m : all)
+								if (m.type == 0x2B && std::memcmp(m.name, c.body + p + 8, 3) == 0)
+									if (clip *const half = m.name[3] == '0' ? &got.legs : m.name[3] == '1' ? &got.body : nullptr; half != nullptr)
+										read_clip(m.body, m.size, skeleton_bones, *half);
+							got.seconds = float(lasts) / 60.0f;
+							// (the sound's op, 57 "sinr" or "sotr", by the waits of those before it)
+							int after = 0;
+							for (size_t q = from - 16; q + 8 <= c.size;)
+							{
+								uint32_t v = 0;
+								int16_t wait = 0;
+								std::memcpy(&v, c.body + q, 4), std::memcpy(&wait, c.body + q + 4, 2);
+								const size_t long_ = size_t(v >> 8 & 0x1F) * 4;
+								if ((v & 0xFF) == 0 || long_ == 0)
+									break;
+								if ((v & 0xFF) == 0x57 && lasts > 0)
+								{
+									got.taken = std::clamp(float(after) / float(lasts), 0.1f, 0.9f);
+									break;
+								}
+								if (long_ >= 8)
+									after += wait;
+								q += long_;
+							}
+							if (got && got.seconds < 5.0f)
+							{
+								to = std::move(got);
+								return;
+							}
+						}
+						p += size;
+					}
+				}
+		};
+		for (int n = 0; n < kChanges; ++n)
+		{
+			const char d = char('0' + n);
+			const char in0[5] = { 'i', 'n', ' ', d, 0 }, in1[5] = { 'i', 'n', '1', d, 0 }, out0[5] = { 'o', 'u', 't', d, 0 }, out1[5] = { 'o', 't', '1', d, 0 };
+			read_change({ in0, in1 }, s.draw[n]);
+			read_change({ out0, out1 }, s.sheathe[n]);
+		}
 		out = std::move(s);
 		return true;
 	}
@@ -234,12 +298,13 @@ namespace hifi::motion
 
 	void arm(const skeleton &sk, const armed_set &set, const armed &how, const float *root, bone *bones)
 	{
-		if (!(how.amount > 0.0f) || !set.legs || !set.body || sk.bones == 0 || sk.bones > kMaxBones)
+		const bool doing = how.doing != nullptr && *how.doing && how.doing_share > 0.0f;
+		if ((!(how.amount > 0.0f) && !doing) || !set.legs || !set.body || sk.bones == 0 || sk.bones > kMaxBones)
 			return;
-		const float amount = std::min(how.amount, 1.0f), moving = std::clamp(how.moving, 0.0f, 1.0f);
+		const float amount = std::clamp(how.amount, 0.0f, 1.0f), moving = std::clamp(how.moving, 0.0f, 1.0f);
 		const clip &named = set.going[size_t(how.how) < size_t(gait::count) ? size_t(how.how) : 0], &going = named ? named : set.going[0];
 		// (each bone's place in the clips: -1 not in it)
-		int16_t in_legs[kMaxBones], in_body[kMaxBones], in_going[kMaxBones];
+		int16_t in_legs[kMaxBones], in_body[kMaxBones], in_going[kMaxBones], does_legs[kMaxBones], does_body[kMaxBones];
 		const auto index = [&](const clip &c, int16_t *in) {
 			std::fill_n(in, kMaxBones, int16_t(-1));
 			for (size_t k = 0; k < c.bones.size(); ++k)
@@ -247,6 +312,8 @@ namespace hifi::motion
 					in[c.bones[k]] = int16_t(k);
 		};
 		index(set.legs, in_legs), index(set.body, in_body), index(going, in_going);
+		if (doing)
+			index(how.doing->legs, does_legs), index(how.doing->body, does_body);
 
 		axes was[kMaxBones], now[kMaxBones], actor;
 		float size[kMaxBones][3], armed_size[kMaxBones][3], from[kMaxBones][3], actor_size[3];
@@ -277,6 +344,11 @@ namespace hifi::motion
 			if (!there)
 				game.q = want.q;
 			want = mix(game, want, amount);
+			// (drawing or putting away, over either: on the move with the arms and the body alone)
+			if (doing && does_legs[i] >= 0)
+				want = mix(want, at(how.doing->legs, size_t(does_legs[i]), how.done * float(how.doing->legs.frames), sk, size_p), how.doing_share * (1.0f - moving));
+			else if (doing && does_body[i] >= 0)
+				want = mix(want, at(how.doing->body, size_t(does_body[i]), how.done * float(how.doing->body.frames), sk, size_p), how.doing_share);
 			std::memcpy(armed_size[i], want.size, sizeof(want.size));
 			now[i] = rows_of(want.q) * now_p;
 			for (int k = 0; k < 9; ++k)

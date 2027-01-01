@@ -24,8 +24,19 @@ namespace hifi::motion
 
 	enum class gait : uint8_t { run, walk, left, right, back, count }; // (run, wlk, mvl, mvr, mvb)
 
+	// The weapon drawn, or put away: the game's own motion, which carries it from the hip to the hand or back by itself
+	struct change
+	{
+		clip legs, body;
+		float seconds = 0.0f;
+		float taken = 0.5f; // (how far along the hand takes the weapon, or lets go of it: where the game plays its sound)
+		explicit operator bool() const { return bool(legs) && bool(body) && seconds > 0.0f; }
+	};
+	constexpr int kChanges = 3; // (which of them goes with the weapon: its item's info byte 4)
+
 	struct armed_set
 	{
+		change draw[kChanges], sheathe[kChanges]; // (its schedulers "in N" and "outN": into the stance, out of it)
 		clip legs, body;                      // standing: btl0, btl1
 		clip going[size_t(gait::count)];      // run1, wlk1, mvl1, mvr1, mvb1
 	};
@@ -40,6 +51,8 @@ namespace hifi::motion
 		float moving = 0.0f;                  // 0 stands, 1 goes
 		gait how = gait::run;
 		float stand_phase = 0.0f, going_phase = 0.0f; // frames into the unarmed motions playing
+		const change *doing = nullptr;        // the weapon being drawn or put away over all that,
+		float done = 0.0f, doing_share = 0.0f; // how far along (0..1) and how much of it
 	};
 	// The bones as the game posed them unarmed, armed. root: the matrix the body was posed with (rows x, y, z, place)
 	void arm(const skeleton &sk, const armed_set &set, const armed &how, const float *root, bone *bones);

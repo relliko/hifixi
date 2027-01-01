@@ -1049,11 +1049,11 @@ namespace
 			return;
 		}
 		const size_t pose = size_t(mithra.bones) * sizeof(mo::bone), each = 12 + 2 * pose;
-		const uint32_t hand = uint32_t(mithra.sk.slot[0x7F]), blade = uint32_t(mithra.sk.slot[0x71]);
+		const uint32_t hand = uint32_t(mithra.sk.slot[0x7F]), blade = uint32_t(mithra.sk.slot[0x70]);
 		std::vector<mo::bone> want(mithra.bones);
 		actor a;
 		const uintptr_t me = uintptr_t(a.a.data());
-		a.a[0x87E] = 0x71, a.a[0x888] = 0xFF, a.a[0x87B] = 1;
+		a.a[0x87E] = 0x70, a.a[0x888] = 0xFF, a.a[0x87B] = 1; // (a sword worn at 0x70: "in 0" and "out0" carry it themselves)
 		// case (nine a weapon): 0-2 standing, 3-5 running, 6-8 walking; its phase in the queue's element
 		const auto poses = [&](int k) {
 			const uint8_t *p = f.data() + 8 + each * size_t(k);
@@ -1086,16 +1086,43 @@ namespace
 		const auto run = [&](double seconds) { for (int i = 0; i < int(seconds * 60 + 0.5); ++i) frame(), draw(); };
 		afresh(nullptr);
 		mf::set_player(me);
-		mf::set_weapon(true);
+		mf::set_weapon(false);
 		poses(1);
+		run(1.0);
+		mf::set_weapon(true);
 		frame(), draw();
 		mf::test::settle_stance();
 		const std::vector<uint8_t> memory = a.a, node = a.node;
-		run(0.1);
-		const float part = mf::test::stance();
-		const double soon = off(want), unarmed = off(a.pose);
-		run(0.5);
-		check(part > 0.1f && part < 0.9f && soon > 0.01 && unarmed > 0.01 && off(want) < 0.001 && mf::test::stance() == 1.0f, "drawn: over a quarter second (" + num(part, 2) + " at a tenth) to the fight's stance, " + num(off(want) * 1000, 2) + " mm from it");
+		// drawn by the game's own motion ("in 0", 1.2 s): from the hip, into the hand on the way, never in a jump
+		const auto change = [&](double seconds, double &jump, int &taken, bool &at_first, bool &at_last) {
+			std::vector<mo::bone> last;
+			jump = 0, taken = -1;
+			for (int i = 0; i < int(seconds * 60 + 0.5); ++i)
+			{
+				frame(), draw();
+				const bool in_hand = apart(a.out[blade], a.out[hand]) < 0.02f;
+				if (i == 0)
+					at_first = in_hand;
+				else if (in_hand != at_first && taken < 0)
+					taken = i;
+				at_last = in_hand;
+				if (!last.empty())
+					for (const uint32_t k : { hand, blade, uint32_t(mithra.b.head) })
+						jump = std::max<double>(jump, apart(a.out[k], last[k]));
+				last = a.out;
+			}
+		};
+		double jump = 0;
+		int taken = 0;
+		bool first = false, final = false;
+		change(0.6, jump, taken, first, final);
+		const double halfway = std::min(off(want), off(a.pose));
+		double jump2 = 0;
+		int taken2 = 0;
+		bool first2 = false, last2 = false;
+		change(0.8, jump2, taken2, first2, last2);
+		check(!first && (taken > 6 || taken2 > 0) && last2 && halfway > 0.1 && std::max(jump, jump2) < 0.12 && off(want) < 0.001 && mf::test::stance() == 1.0f,
+			"drawn: from the hip, in the hand after " + num(double(taken > 0 ? taken : 36 + taken2) / 60, 2) + " s, " + num(halfway * 100, 0) + " cm from either stance halfway, " + num(std::max(jump, jump2) * 100, 0) + " cm in a frame at most, then " + num(off(want) * 1000, 2) + " mm from the fight's stance");
 		check(apart(a.out[blade], a.out[hand]) < 0.001f && a.a == memory && a.node == node, "  the weapon in the hand; not a byte of the game's changed");
 		double most = 0;
 		for (int k = 0; k < 9; ++k)
@@ -1137,12 +1164,29 @@ namespace
 		poses(1), changed();
 		// put away
 		mf::set_weapon(false);
-		run(0.1);
-		const float leaving = mf::test::stance();
-		run(0.5);
-		check(leaving > 0.1f && leaving < 0.9f && !draw() && a.same(), "put away: over a quarter second, then the bones as they were");
+		change(0.6, jump, taken, first, final);
+		change(0.9, jump2, taken2, first2, last2);
+		check(first && !last2 && std::max(jump, jump2) < 0.12 && !draw() && a.same(), "put away: from the hand, back at the hip after " + num(double(taken > 0 ? taken : 36 + taken2) / 60, 2) + " s, " + num(std::max(jump, jump2) * 100, 0) + " cm in a frame at most, then the bones as they were");
+		// a weapon the motions don't carry (worn at 0x71, "in 1" and "out1"): into the hand and out of it where the game has it
+		a.a[0x87E] = 0x71, a.a[0x87C] = 1;
+		const uint32_t other = uint32_t(mithra.sk.slot[0x71]);
 		mf::set_weapon(true);
-		frame(), draw(), mf::test::settle_stance(), run(0.6);
+		frame(), draw(), mf::test::settle_stance(), run(0.2);
+		const bool worn = apart(a.out[other], a.out[hand]) > 0.1f;
+		run(1.3);
+		const bool in_hand = apart(a.out[other], a.out[hand]) < 0.001f;
+		mf::set_weapon(false);
+		run(1.6);
+		check(worn && in_hand && !draw() && a.same(), "  one the motions don't carry: at the hip, in the hand, put away again");
+		a.a[0x87E] = 0x70, a.a[0x87C] = 0;
+		// and again at once, halfway: back the way it came
+		mf::set_weapon(true);
+		frame(), draw(), mf::test::settle_stance(), run(0.7);
+		mf::set_weapon(false);
+		change(0.9, jump, taken, first, final);
+		check(!final && jump < 0.12 && !draw() && a.same(), "  turned round halfway: " + num(jump * 100, 0) + " cm in a frame at most, and put away");
+		mf::set_weapon(true);
+		frame(), draw(), mf::test::settle_stance(), run(1.6);
 		mf::set_player(0);
 		check(!draw() && a.same(), "  nobody's: nothing");
 		mf::set_weapon(false);
