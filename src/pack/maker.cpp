@@ -29,9 +29,17 @@ namespace hifi::pack::maker
 			return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY) == 0;
 		}
 
+		// (tests: HIFIXI_TEXPACK_LOCK names another, so a real run on the same PC isn't taken for theirs, nor theirs for one)
+		std::wstring lock_name()
+		{
+			wchar_t name[128] = L"";
+			const DWORD n = GetEnvironmentVariableW(L"HIFIXI_TEXPACK_LOCK", name, 128);
+			return n > 0 && n < 128 ? name : kRunning;
+		}
+
 		bool running()
 		{
-			const HANDLE m = OpenMutexW(SYNCHRONIZE, FALSE, kRunning);
+			const HANDLE m = OpenMutexW(SYNCHRONIZE, FALSE, lock_name().c_str());
 			if (m == nullptr)
 				return false;
 			CloseHandle(m);
