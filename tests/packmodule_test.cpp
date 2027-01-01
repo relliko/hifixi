@@ -543,6 +543,7 @@ namespace
 
 int main()
 {
+	SetEnvironmentVariableW(L"HIFIXI_TEXPACK_LOCK", (L"Local\\hifixi-packmodule-test-" + std::to_wstring(GetCurrentProcessId())).c_str()); // (a real pack being made on this PC isn't this test's)
 	std::setvbuf(stdout, nullptr, _IONBF, 0);
 	wchar_t exe[MAX_PATH];
 	GetModuleFileNameW(nullptr, exe, MAX_PATH);

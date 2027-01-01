@@ -53,7 +53,9 @@ namespace
 		const std::wstring pack = folder + L"\\..\\hifixi-pack";
 		const std::string mode = get(folder + L"\\mode.txt");
 		put(folder + L"\\args.txt", [&] { std::string t; for (wchar_t c : args) t += char(c); return t; }());
-		const HANDLE m = CreateMutexW(nullptr, TRUE, L"Local\\hifixi-texpack-run");
+		wchar_t lock[128] = L"";
+		GetEnvironmentVariableW(L"HIFIXI_TEXPACK_LOCK", lock, 128); // (the test's, handed down)
+		const HANDLE m = CreateMutexW(nullptr, TRUE, lock);
 		CreateDirectoryW(pack.c_str(), nullptr);
 		auto say = [&](const char *state, int percent) {
 			put(pack + L"\\making.txt", "state: " + std::string(state) + "\r\npercent: " + std::to_string(percent) + "\r\neta_s: 120\r\ntitle: Making\r\ndetail: d\r\n");
@@ -95,6 +97,7 @@ int wmain(int argc, wchar_t **argv)
 	const std::wstring self = exe, here = self.substr(0, self.find_last_of(L'\\'));
 	if (argc > 1 && std::wstring(argv[1]) == L"run")
 		return fake_tool(here, GetCommandLineW());
+	SetEnvironmentVariableW(L"HIFIXI_TEXPACK_LOCK", (L"Local\\hifixi-maker-test-" + std::to_wstring(GetCurrentProcessId())).c_str());
 	std::setvbuf(stdout, nullptr, _IONBF, 0);
 
 	wchar_t temp[MAX_PATH];
@@ -135,6 +138,15 @@ int wmain(int argc, wchar_t **argv)
 	check(until([&] { return s() == mk::state::done; }) && mk::read().finished == 1 && mk::read().pack && mk::read().bytes > 0, "done, once");
 	Sleep(700);
 	check(mk::read().finished == 1, "and only once");
+	{
+		// (a run for another game folder: the same lock, nothing written here)
+		wchar_t lock[128] = L"";
+		GetEnvironmentVariableW(L"HIFIXI_TEXPACK_LOCK", lock, 128);
+		const HANDLE other = CreateMutexW(nullptr, TRUE, lock);
+		const bool seen = until([&] { return s() == mk::state::making; });
+		CloseHandle(other);
+		check(seen && until([&] { return s() == mk::state::done; }) && mk::read().finished == 1, "another folder's run comes and goes: this pack isn't called finished again");
+	}
 
 	// Deleted with a file of it still open, as HiFi XI may have it, and someone's own file beside it
 	put(pack + L"\\notes.txt", "mine");

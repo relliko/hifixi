@@ -2153,6 +2153,7 @@ namespace
 
 int main(int argc, char **argv)
 {
+	SetEnvironmentVariableW(L"HIFIXI_TEXPACK_LOCK", (L"Local\\hifixi-texpack-test-" + std::to_wstring(GetCurrentProcessId())).c_str()); // (a real pack being made on this PC isn't this test's)
 	wchar_t exe[MAX_PATH];
 	GetModuleFileNameW(nullptr, exe, MAX_PATH);
 	root = exe;

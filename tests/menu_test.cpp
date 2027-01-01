@@ -185,6 +185,7 @@ namespace
 
 int main()
 {
+	SetEnvironmentVariableW(L"HIFIXI_TEXPACK_LOCK", (L"Local\\hifixi-menu-test-" + std::to_wstring(GetCurrentProcessId())).c_str()); // (a real pack being made on this PC isn't this test's)
 	std::setvbuf(stdout, nullptr, _IONBF, 0);
 	// A folder of its own, with the old setup's ReShade.ini (some of Alex's settings, others left to their defaults)
 	wchar_t here[MAX_PATH] = L"";

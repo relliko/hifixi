@@ -641,7 +641,10 @@ namespace hifi::texpack
 			say("%s", why.c_str());
 			return kFailed;
 		}
-		HANDLE only_one = CreateMutexW(nullptr, TRUE, kRunning);
+		// (tests: another name, as maker.cpp's lock_name)
+		wchar_t lock[128] = L"";
+		const DWORD n = GetEnvironmentVariableW(L"HIFIXI_TEXPACK_LOCK", lock, 128);
+		HANDLE only_one = CreateMutexW(nullptr, TRUE, n > 0 && n < 128 ? lock : kRunning);
 		if (only_one == nullptr || GetLastError() == ERROR_ALREADY_EXISTS)
 		{
 			say("The textures are being made already.");
